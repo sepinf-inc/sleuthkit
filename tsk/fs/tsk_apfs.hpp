@@ -491,8 +491,12 @@ class APFSBtreeNode : public APFSObject, public APFSOmap::node_tag {
 
   // The nodes of the trees of a sealed volume are stored without an object
   // header: it is all zeros, so their type and subtype can not be checked.
+  // The flag alone is not enough: it can be set by chance in a corrupt node.
   inline bool has_header() const noexcept {
-    return !bit_is_set(bn()->flags, APFS_BTNODE_NOHEADER);
+    return !bit_is_set(bn()->flags, APFS_BTNODE_NOHEADER) ||
+           std::any_of(_storage.begin(),
+                       _storage.begin() + sizeof(apfs_obj_header),
+                       [](char c) { return c != 0; });
   }
 
   inline bool is_leaf() const noexcept {
