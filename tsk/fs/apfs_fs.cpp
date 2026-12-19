@@ -32,7 +32,7 @@ APFSJObjTree::APFSJObjTree(const APFSPool& pool, apfs_block_num obj_omap,
       _obj_root{pool, obj_omap},
       _jobj_root{&_obj_root,
                  checked_find_paddr(_obj_root, root_tree_oid),
-                 _crypto.key.get()},
+                 _crypto.key.get(), root_tree_oid},
       _root_tree_oid{root_tree_oid},
       _fext_root{fext_root} {}
 
@@ -166,9 +166,11 @@ void APFSJObjTree::set_snapshot(uint64_t snap_xid) {
   const apfs_block_num paddr = checked_find_paddr(_obj_root, _root_tree_oid);
   _jobj_root.~APFSJObjBtreeNode();
 #ifdef HAVE_LIBOPENSSL
-  new (&_jobj_root) APFSJObjBtreeNode(&_obj_root, paddr, _crypto.key.get());
+  new (&_jobj_root)
+      APFSJObjBtreeNode(&_obj_root, paddr, _crypto.key.get(), _root_tree_oid);
 #else
-  new (&_jobj_root) APFSJObjBtreeNode(&_obj_root, paddr, nullptr);
+  new (&_jobj_root)
+      APFSJObjBtreeNode(&_obj_root, paddr, nullptr, _root_tree_oid);
 #endif
 }
 

@@ -622,10 +622,20 @@ class APFSSnapshotMetaBtreeNode : public APFSBtreeNode<> {
 
 class APFSJObjBtreeNode : public APFSBtreeNode<> {
   const APFSObjectBtreeNode *_obj_root;
+  // Object id of the root of the tree. In the hashed trees of sealed volumes,
+  // index nodes store the id of a child relative to it.
+  uint64_t _root_oid;
 
  public:
   APFSJObjBtreeNode(const APFSObjectBtreeNode *obj_root,
-                    apfs_block_num block_num, const uint8_t *key);
+                    apfs_block_num block_num, const uint8_t *key,
+                    uint64_t root_oid);
+
+  // Object id of the child an index node entry points to
+  inline uint64_t child_oid(uint64_t value) const noexcept {
+    return bit_is_set(bn()->flags, APFS_BTNODE_HASHED) ? value + _root_oid
+                                                        : value;
+  }
 
 
   APFSJObjBtreeNode(APFSJObjBtreeNode &&) = default;
@@ -1200,7 +1210,8 @@ inline lw_shared_ptr<APFSJObjBtreeNode>
 APFSBtreeNodeIterator<APFSJObjBtreeNode>::own_node(
     const APFSJObjBtreeNode *node, apfs_block_num block_num) {
   return node->_pool.template get_block<APFSJObjBtreeNode>(
-      block_num, node->_obj_root, block_num, node->_decryption_key);
+      block_num, node->_obj_root, block_num, node->_decryption_key,
+      node->_root_oid);
 }
 
 template <>
@@ -1223,7 +1234,7 @@ inline void APFSBtreeNodeIterator<APFSJObjBtreeNode>::init_value<void>(int recur
 
     _val = {key, value};
   } else {
-    const auto obj_num = *((uint64_t *)val_data);
+    const auto obj_num = _node->child_oid(*((uint64_t *)val_data));
 
     const auto it = _node->_obj_root->find(obj_num);
 

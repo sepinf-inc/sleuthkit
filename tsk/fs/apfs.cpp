@@ -657,11 +657,13 @@ apfs_block_num APFSFileSystem::omap_root() const {
 
 APFSJObjBtreeNode::APFSJObjBtreeNode(const APFSObjectBtreeNode* obj_root,
                                      apfs_block_num block_num,
-                                     const uint8_t* key)
+                                     const uint8_t* key, uint64_t root_oid)
 #ifdef HAVE_LIBOPENSSL
-    : APFSBtreeNode(obj_root->pool(), block_num, key), _obj_root{obj_root} {
+    : APFSBtreeNode(obj_root->pool(), block_num, key), _obj_root{obj_root},
+      _root_oid{root_oid} {
 #else
-    : APFSBtreeNode(obj_root->pool(), block_num, nullptr), _obj_root{ obj_root } {
+    : APFSBtreeNode(obj_root->pool(), block_num, nullptr), _obj_root{ obj_root },
+      _root_oid{root_oid} {
 #endif
   if (has_header() && subtype() != APFS_OBJ_TYPE_FSTREE) {
     throw std::runtime_error("APFSJObjBtreeNode: invalid subtype");
