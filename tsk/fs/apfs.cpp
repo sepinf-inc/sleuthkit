@@ -700,6 +700,30 @@ APFSObjectBtreeNode::APFSObjectBtreeNode(const APFSPool& pool,
   }
 }
 
+APFSFextBtreeNode::APFSFextBtreeNode(const APFSPool& pool,
+                                     apfs_block_num block_num)
+    : APFSBtreeNode(pool, block_num) {
+  if (subtype() != APFS_OBJ_TYPE_FEXT_TREE || !has_fixed_kv_size()) {
+    throw std::runtime_error("APFSFextBtreeNode: invalid node");
+  }
+
+  // Check that the entries are inside the node
+  const auto val_size = is_leaf() ? sizeof(apfs_fext_tree_val)
+                                  : sizeof(apfs_block_num);
+  const auto end = _storage.data() + _storage.size();
+  if (key_count() > bn()->table_space_length / sizeof(apfs_btentry_fixed)) {
+    throw std::runtime_error("APFSFextBtreeNode: invalid key count");
+  }
+  for (auto i = 0U; i < key_count(); i++) {
+    const auto& t = _table_data.toc.fixed[i];
+    if (t.key_offset + sizeof(apfs_fext_tree_key) >
+            (size_t)(end - _table_data.koff) ||
+        t.val_offset < val_size || value(i) < _storage.data()) {
+      throw std::runtime_error("APFSFextBtreeNode: invalid entry");
+    }
+  }
+}
+
 APFSSnapshotMetaBtreeNode::APFSSnapshotMetaBtreeNode(const APFSPool& pool,
                                                      apfs_block_num block_num)
     : APFSBtreeNode(pool, block_num) {

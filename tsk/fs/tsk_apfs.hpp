@@ -492,8 +492,7 @@ class APFSBtreeNode : public APFSObject, public APFSOmap::node_tag {
   // The nodes of the trees of a sealed volume are stored without an object
   // header: it is all zeros, so their type and subtype can not be checked.
   inline bool has_header() const noexcept {
-    return !(bit_is_set(bn()->flags, APFS_BTNODE_NOHEADER) &&
-             obj()->oid == 0 && obj()->type_and_flags == 0);
+    return !bit_is_set(bn()->flags, APFS_BTNODE_NOHEADER);
   }
 
   inline bool is_leaf() const noexcept {
@@ -618,6 +617,38 @@ class APFSObjectBtreeNode
 class APFSSnapshotMetaBtreeNode : public APFSBtreeNode<> {
  public:
   APFSSnapshotMetaBtreeNode(const APFSPool &pool, apfs_block_num block_num);
+};
+
+// The file extent tree of a sealed volume: a physical tree with the extents
+// that other volumes keep in the file system tree.
+class APFSFextBtreeNode
+    : public APFSBtreeNode<apfs_fext_tree_key, apfs_fext_tree_val> {
+  inline const char *value(uint32_t i) const noexcept {
+    return _table_data.voff - _table_data.toc.fixed[i].val_offset;
+  }
+
+ public:
+  APFSFextBtreeNode(const APFSPool &pool, apfs_block_num block_num);
+
+  // Calls fn(key, value) for each extent of the data stream
+  template <typename Fn>
+  void for_each_extent(uint64_t id, const Fn &fn, int depth = 0) const {
+    if (depth > 16) {
+      throw std::runtime_error("APFSFextBtreeNode: tree is too deep");
+    }
+
+    for (auto i = 0U; i < key_count() && key(i)->private_id <= id; i++) {
+      if (is_leaf()) {
+        if (key(i)->private_id == id) {
+          fn(*key(i), *reinterpret_cast<const apfs_fext_tree_val *>(value(i)));
+        }
+      } else if (i + 1 == key_count() || key(i + 1)->private_id >= id) {
+        const auto block = *reinterpret_cast<const apfs_block_num *>(value(i));
+        _pool.template get_block<APFSFextBtreeNode>(block, _pool, block)
+            ->for_each_extent(id, fn, depth + 1);
+      }
+    }
+  }
 };
 
 class APFSJObjBtreeNode : public APFSBtreeNode<> {
@@ -1085,12 +1116,7 @@ class APFSFileSystem : public APFSObject {
   // Block of the root of the file extent tree of a sealed volume, which is a
   // physical object, or 0 if the volume has none.
   inline apfs_block_num fext_tree_block() const noexcept {
-    if (!sealed() || fs()->fext_tree_oid == 0 ||
-        !bit_is_set(fs()->fext_tree_type,
-                    uint32_t{APFS_OBJ_HEADER_PHYSICAL} << 16)) {
-      return 0;
-    }
-    return fs()->fext_tree_oid;
+    return sealed() ? fs()->fext_tree_oid : 0;
   }
 
   void init_crypto_info();

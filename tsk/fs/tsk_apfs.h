@@ -94,6 +94,7 @@ typedef enum {
   APFS_OBJ_TYPE_GBITMAP = 0x0019,
   APFS_OBJ_TYPE_GBITMAP_TREE = 0x001a,
   APFS_OBJ_TYPE_GBITMAP_BLOCK = 0x001b,
+  APFS_OBJ_TYPE_FEXT_TREE = 0x001f,
 
   APFS_OBJ_TYPE_TEST = 0x00ff,
 
@@ -267,7 +268,6 @@ static_assert(sizeof(apfs_btree_info) == 0x28, "improperly aligned struct");
 #define APFS_SB_INCOMPAT_DATALESS_SNAPS 0x00000002LL
 #define APFS_SB_INCOMPAT_ENC_ROLLED 0x00000004LL
 #define APFS_SB_INCOMPAT_NORMALIZATION_INSENSITIVE 0x00000008LL
-#define APFS_SB_INCOMPAT_INCOMPLETE_RESTORE 0x00000010LL
 #define APFS_SB_INCOMPAT_SEALED_VOLUME 0x00000020LL
 
 // Flags for apfs_superblock.flags
@@ -338,11 +338,8 @@ typedef struct {
   uint8_t volume_group_id[16];    // 0x3F0
   uint64_t integrity_meta_oid;    // 0x400
   uint64_t fext_tree_oid;         // 0x408
-  uint32_t fext_tree_type;        // 0x410
-  uint32_t reserved_type;         // 0x414
-  uint64_t reserved_oid;          // 0x418
 } apfs_superblock;
-static_assert(sizeof(apfs_superblock) == 0x420, "improperly aligned struct");
+static_assert(sizeof(apfs_superblock) == 0x410, "improperly aligned struct");
 
 // Records of the file extent tree of a sealed volume (apfs_superblock.fext_tree_oid),
 // which replaces the file extent records of the file system tree.
