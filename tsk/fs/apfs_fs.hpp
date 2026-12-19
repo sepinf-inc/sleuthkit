@@ -121,8 +121,10 @@ class APFSJObjTree {
   // Root of the file extent tree of a sealed volume, 0 if there is none
   apfs_block_num _fext_root{};
 
-  // Adds the extents of a data stream from the file extent tree
-  void add_fext_extents(uint64_t oid, APFSJObject &jobj) const;
+  // Adds the extents of a data stream from the file extent tree, if there is
+  // one. Damage in that tree does not hide the file: its content can not be
+  // read, but its name and metadata can.
+  void add_fext_extents(uint64_t id, uint64_t size, APFSJObject &jobj) const;
 
   inline auto jobjs(uint64_t oid) const {
     return _jobj_root.find_range(
@@ -143,7 +145,7 @@ class APFSJObjTree {
 
   APFSJObjTree(APFSJObjTree &&) = default;
 
-  APFSJObject obj(uint64_t oid) const;
+  inline APFSJObject obj(uint64_t oid) const { return {jobjs(oid)}; }
 
   void set_snapshot(uint64_t snap_xid);
 

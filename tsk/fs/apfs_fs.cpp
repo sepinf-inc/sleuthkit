@@ -41,23 +41,31 @@ APFSJObjTree::APFSJObjTree(const APFSFileSystem& vol)
                    APFSOmap{vol.pool(), vol.fs()->omap_oid}.root_block(),
                    vol.rdo(), vol.crypto_info(), vol.fext_tree_block()} {}
 
-void APFSJObjTree::add_fext_extents(uint64_t oid, APFSJObject& jobj) const {
-  if (_fext_root == 0) {
+void APFSJObjTree::add_fext_extents(uint64_t id, uint64_t size,
+                                    APFSJObject& jobj) const {
+  if (_fext_root == 0 || size == 0) {
     return;
   }
 
-  const APFSFextBtreeNode root{_obj_root.pool(), _fext_root};
-  root.for_each_extent(oid, [&jobj](const auto& key, const auto& val) {
-    jobj.add_extent(key.logical_addr, val.phys_block_num,
-                    bitfield_value(val.len_and_flags, APFS_FILE_EXTENT_LEN_BITS,
-                                   APFS_FILE_EXTENT_LEN_SHIFT));
-  });
-}
-
-APFSJObject APFSJObjTree::obj(uint64_t oid) const {
-  APFSJObject jobj{jobjs(oid)};
-  add_fext_extents(oid, jobj);
-  return jobj;
+  const auto& pool = _obj_root.pool();
+  try {
+    const APFSFextBtreeNode root{pool, _fext_root};
+    root.for_each_extent(id, [&jobj](const auto& key, const auto& val) {
+      jobj.add_extent(
+          key.logical_addr, val.phys_block_num,
+          bitfield_value(val.len_and_flags, APFS_FILE_EXTENT_LEN_BITS,
+                         APFS_FILE_EXTENT_LEN_SHIFT));
+    });
+  } catch (const std::exception& e) {
+    if (tsk_verbose) {
+      tsk_fprintf(stderr, "APFS: can not read the extents of %" PRIu64 ": %s\n",
+                  id, e.what());
+    }
+    // Add an extent past the end of the container: the stream keeps its size
+    // and reading it is an error, instead of looking like an empty one.
+    const uint64_t bs = pool.block_size();
+    jobj.add_extent(0, pool.num_blocks(), (size + bs - 1) / bs * bs);
+  }
 }
 
 void APFSJObjTree::set_snapshot(uint64_t snap_xid) {
