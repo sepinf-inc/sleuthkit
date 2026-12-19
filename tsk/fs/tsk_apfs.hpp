@@ -1268,8 +1268,16 @@ inline void APFSBtreeNodeIterator<APFSJObjBtreeNode>::init_value<void>(int recur
       throw std::runtime_error("can not find jobj");
     }
 
+    auto child = own_node(_node.get(), it->value->paddr);
+
+    // A corrupt entry can point to its own node or to one above it, which
+    // would recurse until the stack overflows
+    if (child->level() + 1 != _node->level()) {
+      throw std::runtime_error("APFSJObjBtreeNode: invalid child level");
+    }
+
     _child_it = std::make_unique<typename APFSJObjBtreeNode::iterator>(
-        own_node(_node.get(), it->value->paddr), 0, recursion_depth);
+        std::move(child), 0, recursion_depth);
   }
 }
 
