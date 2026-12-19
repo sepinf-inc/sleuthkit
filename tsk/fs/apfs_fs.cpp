@@ -26,18 +26,47 @@ static apfs_block_num checked_find_paddr(APFSObjectBtreeNode& obj_root,
 
 APFSJObjTree::APFSJObjTree(const APFSPool& pool, apfs_block_num obj_omap,
                            uint64_t root_tree_oid,
-                           const APFSFileSystem::crypto_info_t& crypto)
+                           const APFSFileSystem::crypto_info_t& crypto,
+                           apfs_block_num fext_root)
     : _crypto{crypto},
       _obj_root{pool, obj_omap},
       _jobj_root{&_obj_root,
                  checked_find_paddr(_obj_root, root_tree_oid),
-                 _crypto.key.get()},
-      _root_tree_oid{root_tree_oid} {}
+                 _crypto.key.get(), root_tree_oid},
+      _root_tree_oid{root_tree_oid},
+      _fext_root{fext_root} {}
 
 APFSJObjTree::APFSJObjTree(const APFSFileSystem& vol)
     : APFSJObjTree{vol.pool(),
                    APFSOmap{vol.pool(), vol.fs()->omap_oid}.root_block(),
-                   vol.rdo(), vol.crypto_info()} {}
+                   vol.rdo(), vol.crypto_info(), vol.fext_tree_block()} {}
+
+void APFSJObjTree::add_fext_extents(uint64_t id, uint64_t size,
+                                    APFSJObject& jobj) const {
+  if (_fext_root == 0 || size == 0) {
+    return;
+  }
+
+  const auto& pool = _obj_root.pool();
+  try {
+    const APFSFextBtreeNode root{pool, _fext_root};
+    root.for_each_extent(id, [&jobj](const auto& key, const auto& val) {
+      jobj.add_extent(
+          key.logical_addr, val.phys_block_num,
+          bitfield_value(val.len_and_flags, APFS_FILE_EXTENT_LEN_BITS,
+                         APFS_FILE_EXTENT_LEN_SHIFT));
+    });
+  } catch (const std::exception& e) {
+    if (tsk_verbose) {
+      tsk_fprintf(stderr, "APFS: can not read the extents of %" PRIu64 ": %s\n",
+                  id, e.what());
+    }
+    // Add an extent past the end of the container: the stream keeps its size
+    // and reading it is an error, instead of looking like an empty one.
+    const uint64_t bs = pool.block_size();
+    jobj.add_extent(0, pool.num_blocks(), (size + bs - 1) / bs * bs);
+  }
+}
 
 void APFSJObjTree::set_snapshot(uint64_t snap_xid) {
   _obj_root.snapshot(snap_xid);
@@ -48,9 +77,11 @@ void APFSJObjTree::set_snapshot(uint64_t snap_xid) {
   const apfs_block_num paddr = checked_find_paddr(_obj_root, _root_tree_oid);
   _jobj_root.~APFSJObjBtreeNode();
 #ifdef HAVE_LIBOPENSSL
-  new (&_jobj_root) APFSJObjBtreeNode(&_obj_root, paddr, _crypto.key.get());
+  new (&_jobj_root)
+      APFSJObjBtreeNode(&_obj_root, paddr, _crypto.key.get(), _root_tree_oid);
 #else
-  new (&_jobj_root) APFSJObjBtreeNode(&_obj_root, paddr, nullptr);
+  new (&_jobj_root)
+      APFSJObjBtreeNode(&_obj_root, paddr, nullptr, _root_tree_oid);
 #endif
 }
 

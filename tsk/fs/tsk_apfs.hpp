@@ -466,7 +466,7 @@ class APFSBtreeNode : public APFSObject, public APFSOmap::node_tag {
       decrypt(key);
     }
 
-    if (obj_type() != APFS_OBJ_TYPE_BTREE_NODE &&
+    if (has_header() && obj_type() != APFS_OBJ_TYPE_BTREE_NODE &&
         obj_type() != APFS_OBJ_TYPE_BTREE_ROOTNODE) {
       throw std::runtime_error("APFSBtreeNode: invalid object type");
     }
@@ -487,6 +487,16 @@ class APFSBtreeNode : public APFSObject, public APFSOmap::node_tag {
 
   inline bool is_root() const noexcept {
     return bit_is_set(bn()->flags, APFS_BTNODE_ROOT);
+  }
+
+  // The nodes of the trees of a sealed volume are stored without an object
+  // header: it is all zeros, so their type and subtype can not be checked.
+  // The flag alone is not enough: it can be set by chance in a corrupt node.
+  inline bool has_header() const noexcept {
+    return !bit_is_set(bn()->flags, APFS_BTNODE_NOHEADER) ||
+           std::any_of(_storage.begin(),
+                       _storage.begin() + sizeof(apfs_obj_header),
+                       [](char c) { return c != 0; });
   }
 
   inline bool is_leaf() const noexcept {
@@ -613,12 +623,54 @@ class APFSSnapshotMetaBtreeNode : public APFSBtreeNode<> {
   APFSSnapshotMetaBtreeNode(const APFSPool &pool, apfs_block_num block_num);
 };
 
+// The file extent tree of a sealed volume: a physical tree with the extents
+// that other volumes keep in the file system tree.
+class APFSFextBtreeNode
+    : public APFSBtreeNode<apfs_fext_tree_key, apfs_fext_tree_val> {
+  inline const char *value(uint32_t i) const noexcept {
+    return _table_data.voff - _table_data.toc.fixed[i].val_offset;
+  }
+
+ public:
+  APFSFextBtreeNode(const APFSPool &pool, apfs_block_num block_num);
+
+  // Calls fn(key, value) for each extent of the data stream
+  template <typename Fn>
+  void for_each_extent(uint64_t id, const Fn &fn, int depth = 0) const {
+    if (depth > 16) {
+      throw std::runtime_error("APFSFextBtreeNode: tree is too deep");
+    }
+
+    for (auto i = 0U; i < key_count() && key(i)->private_id <= id; i++) {
+      if (is_leaf()) {
+        if (key(i)->private_id == id) {
+          fn(*key(i), *reinterpret_cast<const apfs_fext_tree_val *>(value(i)));
+        }
+      } else if (i + 1 == key_count() || key(i + 1)->private_id >= id) {
+        const auto block = *reinterpret_cast<const apfs_block_num *>(value(i));
+        _pool.template get_block<APFSFextBtreeNode>(block, _pool, block)
+            ->for_each_extent(id, fn, depth + 1);
+      }
+    }
+  }
+};
+
 class APFSJObjBtreeNode : public APFSBtreeNode<> {
   const APFSObjectBtreeNode *_obj_root;
+  // Object id of the root of the tree. In the hashed trees of sealed volumes,
+  // index nodes store the id of a child relative to it.
+  uint64_t _root_oid;
 
  public:
   APFSJObjBtreeNode(const APFSObjectBtreeNode *obj_root,
-                    apfs_block_num block_num, const uint8_t *key);
+                    apfs_block_num block_num, const uint8_t *key,
+                    uint64_t root_oid);
+
+  // Object id of the child an index node entry points to
+  inline uint64_t child_oid(uint64_t value) const noexcept {
+    return bit_is_set(bn()->flags, APFS_BTNODE_HASHED) ? value + _root_oid
+                                                        : value;
+  }
 
 
   APFSJObjBtreeNode(APFSJObjBtreeNode &&) = default;
@@ -1065,6 +1117,12 @@ class APFSFileSystem : public APFSObject {
 
   inline uint64_t rdo() const noexcept { return fs()->root_tree_oid; }
 
+  // Block of the root of the file extent tree of a sealed volume, which is a
+  // physical object, or 0 if the volume has none.
+  inline apfs_block_num fext_tree_block() const noexcept {
+    return sealed() ? fs()->fext_tree_oid : 0;
+  }
+
   void init_crypto_info();
 
   crypto_info_t _crypto{};
@@ -1129,6 +1187,11 @@ class APFSFileSystem : public APFSObject {
     return !bit_is_set(fs()->flags, APFS_SB_UNENCRYPTED);
   }
 
+  inline bool sealed() const noexcept {
+    return bit_is_set(fs()->incompatible_features,
+                      APFS_SB_INCOMPAT_SEALED_VOLUME);
+  }
+
   inline bool case_sensitive() const noexcept {
     return !bit_is_set(fs()->incompatible_features,
                        APFS_SB_INCOMPAT_CASE_INSENSITIVE);
@@ -1177,7 +1240,8 @@ inline lw_shared_ptr<APFSJObjBtreeNode>
 APFSBtreeNodeIterator<APFSJObjBtreeNode>::own_node(
     const APFSJObjBtreeNode *node, apfs_block_num block_num) {
   return node->_pool.template get_block<APFSJObjBtreeNode>(
-      block_num, node->_obj_root, block_num, node->_decryption_key);
+      block_num, node->_obj_root, block_num, node->_decryption_key,
+      node->_root_oid);
 }
 
 template <>
@@ -1200,7 +1264,7 @@ inline void APFSBtreeNodeIterator<APFSJObjBtreeNode>::init_value<void>(int recur
 
     _val = {key, value};
   } else {
-    const auto obj_num = *((uint64_t *)val_data);
+    const auto obj_num = _node->child_oid(*((uint64_t *)val_data));
 
     const auto it = _node->_obj_root->find(obj_num);
 
@@ -1208,8 +1272,16 @@ inline void APFSBtreeNodeIterator<APFSJObjBtreeNode>::init_value<void>(int recur
       throw std::runtime_error("can not find jobj");
     }
 
+    auto child = own_node(_node.get(), it->value->paddr);
+
+    // A corrupt entry can point to its own node or to one above it, which
+    // would recurse until the stack overflows
+    if (child->level() + 1 != _node->level()) {
+      throw std::runtime_error("APFSJObjBtreeNode: invalid child level");
+    }
+
     _child_it = std::make_unique<typename APFSJObjBtreeNode::iterator>(
-        own_node(_node.get(), it->value->paddr), 0, recursion_depth);
+        std::move(child), 0, recursion_depth);
   }
 }
 

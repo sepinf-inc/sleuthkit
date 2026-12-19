@@ -749,6 +749,7 @@ uint8_t APFSFSCompat::load_attrs(TSK_FS_FILE* file) const noexcept try {
 
   // Load non-resident extents
   auto jobj = static_cast<APFSJObject*>(file->meta->content_ptr);
+  add_fext_extents(jobj->inode().private_id, jobj->size(), *jobj);
 
   // Default Attribute
   if (!jobj->extents().empty()) {
@@ -892,7 +893,8 @@ uint8_t APFSFSCompat::load_attrs(TSK_FS_FILE* file) const noexcept try {
 
   // Non-Resident extended attributes
   for (const auto& xattr : jobj->nonres_xattrs()) {
-    const auto xobj = obj(xattr.oid);
+    auto xobj = obj(xattr.oid);
+    add_fext_extents(xattr.oid, xattr.size, xobj);
 
     if (!xobj.valid()) {
       fs_meta->attr_state = TSK_FS_META_ATTR_ERROR;

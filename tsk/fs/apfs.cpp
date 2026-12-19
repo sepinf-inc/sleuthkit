@@ -648,7 +648,7 @@ const std::vector<APFSFileSystem::snapshot_t> APFSFileSystem::snapshots()
 }
 
 APFSJObjTree APFSFileSystem::root_jobj_tree() const {
-  return {_pool, omap_root(), rdo(), crypto_info()};
+  return {_pool, omap_root(), rdo(), crypto_info(), fext_tree_block()};
 }
 
 apfs_block_num APFSFileSystem::omap_root() const {
@@ -657,13 +657,15 @@ apfs_block_num APFSFileSystem::omap_root() const {
 
 APFSJObjBtreeNode::APFSJObjBtreeNode(const APFSObjectBtreeNode* obj_root,
                                      apfs_block_num block_num,
-                                     const uint8_t* key)
+                                     const uint8_t* key, uint64_t root_oid)
 #ifdef HAVE_LIBOPENSSL
-    : APFSBtreeNode(obj_root->pool(), block_num, key), _obj_root{obj_root} {
+    : APFSBtreeNode(obj_root->pool(), block_num, key), _obj_root{obj_root},
+      _root_oid{root_oid} {
 #else
-    : APFSBtreeNode(obj_root->pool(), block_num, nullptr), _obj_root{ obj_root } {
+    : APFSBtreeNode(obj_root->pool(), block_num, nullptr), _obj_root{ obj_root },
+      _root_oid{root_oid} {
 #endif
-  if (subtype() != APFS_OBJ_TYPE_FSTREE) {
+  if (has_header() && subtype() != APFS_OBJ_TYPE_FSTREE) {
     throw std::runtime_error("APFSJObjBtreeNode: invalid subtype");
   }
 }
@@ -695,6 +697,30 @@ APFSObjectBtreeNode::APFSObjectBtreeNode(const APFSPool& pool,
     : APFSBtreeNode(pool, block_num), _xid{snap_xid} {
   if (subtype() != APFS_OBJ_TYPE_OMAP) {
     throw std::runtime_error("APFSObjectBtreeNode: invalid subtype");
+  }
+}
+
+APFSFextBtreeNode::APFSFextBtreeNode(const APFSPool& pool,
+                                     apfs_block_num block_num)
+    : APFSBtreeNode(pool, block_num) {
+  if (subtype() != APFS_OBJ_TYPE_FEXT_TREE || !has_fixed_kv_size()) {
+    throw std::runtime_error("APFSFextBtreeNode: invalid node");
+  }
+
+  // Check that the entries are inside the node
+  const auto val_size = is_leaf() ? sizeof(apfs_fext_tree_val)
+                                  : sizeof(apfs_block_num);
+  const auto end = _storage.data() + _storage.size();
+  if (key_count() > bn()->table_space_length / sizeof(apfs_btentry_fixed)) {
+    throw std::runtime_error("APFSFextBtreeNode: invalid key count");
+  }
+  for (auto i = 0U; i < key_count(); i++) {
+    const auto& t = _table_data.toc.fixed[i];
+    if (t.key_offset + sizeof(apfs_fext_tree_key) >
+            (size_t)(end - _table_data.koff) ||
+        t.val_offset < val_size || value(i) < _storage.data()) {
+      throw std::runtime_error("APFSFextBtreeNode: invalid entry");
+    }
   }
 }
 
