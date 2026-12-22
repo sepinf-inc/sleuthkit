@@ -359,13 +359,8 @@ const std::vector<APFSSpaceman::range> APFSSuperblock::free_queue_ranges()
           continue;
         }
 
-        const auto start = node.start_block(i);
-        const auto count = node.value(i);
-
-        if (count > 0 && start < num_blocks() &&
-            count <= num_blocks() - start) {
-          v.emplace_back(APFSSpaceman::range{start, count});
-        }
+        v.emplace_back(
+            APFSSpaceman::range{node.start_block(i), node.value(i)});
       }
     } catch (const std::exception& e) {
       // Only the ranges of this node are lost
@@ -384,10 +379,6 @@ const std::vector<APFSSpaceman::range> APFSSuperblock::unallocated_ranges()
   auto ranges = spaceman().unallocated_ranges();
 
   const auto queue = free_queue_ranges();
-  if (queue.empty()) {
-    return ranges;
-  }
-
   std::copy(queue.begin(), queue.end(), std::back_inserter(ranges));
   std::sort(ranges.begin(), ranges.end(), [](const auto& a, const auto& b) {
     return (a.start_block < b.start_block);
@@ -396,6 +387,12 @@ const std::vector<APFSSpaceman::range> APFSSuperblock::unallocated_ranges()
   // Join the ranges that touch: deleted data can go on from one to the next
   std::vector<APFSSpaceman::range> v{};
   for (const auto& r : ranges) {
+    // Damaged structures can have ranges outside the container
+    if (r.num_blocks == 0 || r.start_block >= num_blocks() ||
+        r.num_blocks > num_blocks() - r.start_block) {
+      continue;
+    }
+
     if (!v.empty() &&
         r.start_block <= v.back().start_block + v.back().num_blocks) {
       const auto end = std::max(v.back().start_block + v.back().num_blocks,
@@ -913,11 +910,15 @@ const std::vector<APFSSpacemanCIB::bm_entry>& APFSSpaceman::bm_entries() const {
   auto& bm_entries = _bm_entries;
 #endif
 
-  bm_entries.reserve(sm()->devs[APFS_SD_MAIN].cib_count);
+  // Check that the list of CIB or CAB blocks is inside the object
+  const auto& dev = sm()->devs[APFS_SD_MAIN];
+  const uint64_t count = dev.cab_count == 0 ? dev.cib_count : dev.cab_count;
+  if (dev.addr_offset + count * sizeof(apfs_block_num) > _storage.size()) {
+    throw std::runtime_error("APFSSpaceman: invalid block list");
+  }
 
   const auto cib_blocks = [&] {
     std::vector<apfs_block_num> v{};
-    v.reserve(sm()->devs[APFS_SD_MAIN].cib_count);
 
     const auto entries = this->entries();
 
@@ -1007,6 +1008,11 @@ APFSSpacemanCIB::APFSSpacemanCIB(const APFSPool& pool,
   if (obj_type() != APFS_OBJ_TYPE_SPACEMAN_CIB) {
     throw std::runtime_error("APFSSpacemanCIB: invalid object type");
   }
+
+  if (cib()->entry_count > (_storage.size() - sizeof(apfs_spaceman_cib)) /
+                               sizeof(cib()->entries[0])) {
+    throw std::runtime_error("APFSSpacemanCIB: invalid entry count");
+  }
 }
 
 const std::vector<APFSSpacemanCIB::bm_entry> APFSSpacemanCIB::bm_entries()
@@ -1030,6 +1036,11 @@ APFSSpacemanCAB::APFSSpacemanCAB(const APFSPool& pool,
   if (obj_type() != APFS_OBJ_TYPE_SPACEMAN_CAB) {
     throw std::runtime_error("APFSSpacemanCAB: invalid object type");
   }
+
+  if (cib_count() > (_storage.size() - sizeof(apfs_spaceman_cab)) /
+                        sizeof(apfs_block_num)) {
+    throw std::runtime_error("APFSSpacemanCAB: invalid CIB count");
+  }
 }
 
 const std::vector<apfs_block_num> APFSSpacemanCAB::cib_blocks() const {
@@ -1047,7 +1058,12 @@ const std::vector<apfs_block_num> APFSSpacemanCAB::cib_blocks() const {
 
 APFSBitmapBlock::APFSBitmapBlock(const APFSPool& pool,
                                  const APFSSpacemanCIB::bm_entry& entry)
-    : APFSBlock(pool, entry.bm_block), _entry{entry} {}
+    : APFSBlock(pool, entry.bm_block), _entry{entry} {
+  // There is one bit for each block
+  if (_entry.total_blocks > _storage.size() * 8) {
+    throw std::runtime_error("APFSBitmapBlock: invalid number of blocks");
+  }
+}
 
 uint32_t APFSBitmapBlock::next() noexcept {
   while (!done()) {
