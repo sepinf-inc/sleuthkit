@@ -273,7 +273,7 @@ raw_read_segment(IMG_RAW_INFO * raw_info, int idx, char *buf,
  * Read data from a (potentially split) raw disk image.  The offset to
  * start reading from is equal to the volume offset plus the read offset.
  *
- * Note: The routine -assumes- we are under a lock on &(img_info->cache_lock))
+ * Note: The routine -assumes- we are under a lock on &(raw_info->read_lock))
  *
  * @param img_info Disk image to read from
  * @param offset Byte offset in image to start reading from
@@ -283,7 +283,8 @@ raw_read_segment(IMG_RAW_INFO * raw_info, int idx, char *buf,
  * @return number of bytes read or -1 on error
  */
 static ssize_t
-raw_read(TSK_IMG_INFO * img_info, TSK_OFF_T offset, char *buf, size_t len)
+raw_read_locked(TSK_IMG_INFO * img_info, TSK_OFF_T offset, char *buf,
+    size_t len)
 {
     IMG_RAW_INFO *raw_info = (IMG_RAW_INFO *) img_info;
     int i;
@@ -390,6 +391,25 @@ raw_read(TSK_IMG_INFO * img_info, TSK_OFF_T offset, char *buf, size_t len)
     return -1;
 }
 
+/**
+ * \internal
+ * Read data from a (potentially split) raw disk image, see raw_read_locked().
+ * It has its own lock because the volumes of a pool read the image without
+ * the cache_lock.
+ */
+static ssize_t
+raw_read(TSK_IMG_INFO * img_info, TSK_OFF_T offset, char *buf, size_t len)
+{
+    IMG_RAW_INFO *raw_info = (IMG_RAW_INFO *) img_info;
+    ssize_t cnt;
+
+    tsk_take_lock(&(raw_info->read_lock));
+    cnt = raw_read_locked(img_info, offset, buf, len);
+    tsk_release_lock(&(raw_info->read_lock));
+
+    return cnt;
+}
+
 
 /**
  * \internal
@@ -462,6 +482,7 @@ raw_close(TSK_IMG_INFO * img_info)
     free(raw_info->img_info.images);
     free(raw_info->cptr);
 
+    tsk_deinit_lock(&(raw_info->read_lock));
     tsk_img_free(raw_info);
 }
 
@@ -785,6 +806,8 @@ raw_open(int a_num_img, const TSK_TCHAR * const a_images[],
                 raw_info->max_off[i], raw_info->img_info.images[i]);
         }
     }
+
+    tsk_init_lock(&(raw_info->read_lock));
 
     return img_info;
 }

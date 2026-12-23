@@ -16,7 +16,6 @@
 
 #include "aff.h"
 
-/* Note: The routine -assumes- we are under a lock on &(img_info->cache_lock)) */
 static ssize_t
 aff_read(TSK_IMG_INFO * img_info, TSK_OFF_T offset, char *buf, size_t len)
 {
@@ -35,8 +34,11 @@ aff_read(TSK_IMG_INFO * img_info, TSK_OFF_T offset, char *buf, size_t len)
         return -1;
     }
 
+    tsk_take_lock(&(aff_info->read_lock));
+
     if (aff_info->seek_pos != offset) {
         if (af_seek(aff_info->af_file, offset, SEEK_SET) != (uint64_t)offset) {
+            tsk_release_lock(&(aff_info->read_lock));
             tsk_error_reset();
             // @@@ ADD more specific error messages
             tsk_error_set_errno(TSK_ERR_IMG_SEEK);
@@ -50,6 +52,7 @@ aff_read(TSK_IMG_INFO * img_info, TSK_OFF_T offset, char *buf, size_t len)
 
     cnt = af_read(aff_info->af_file, (unsigned char *) buf, len);
     if (cnt < 0) {
+        tsk_release_lock(&(aff_info->read_lock));
         // @@@ Add more specific error message
         tsk_error_reset();
         tsk_error_set_errno(TSK_ERR_IMG_READ);
@@ -71,6 +74,7 @@ aff_read(TSK_IMG_INFO * img_info, TSK_OFF_T offset, char *buf, size_t len)
     }
 
     aff_info->seek_pos += cnt;
+    tsk_release_lock(&(aff_info->read_lock));
     return cnt;
 }
 
@@ -220,6 +224,7 @@ aff_close(TSK_IMG_INFO * img_info)
 			free(img_info->images[i]);
 	}
 	free(img_info->images);
+    tsk_deinit_lock(&(aff_info->read_lock));
     tsk_img_free(aff_info);
 }
 
@@ -376,6 +381,8 @@ aff_open(const TSK_TCHAR * const images[], unsigned int a_ssize)
     af_seek(aff_info->af_file, 0, SEEK_SET);
     aff_info->seek_pos = 0;
     free(image);
+    tsk_init_lock(&(aff_info->read_lock));
+
     return img_info;
 }
 #endif
