@@ -25,18 +25,22 @@ static ssize_t tsk_img_read_no_cache(TSK_IMG_INFO * a_img_info, TSK_OFF_T a_off,
         char *buf2 = NULL;
 
         size_t len_tmp;
-        len_tmp = roundup(a_len, a_img_info->sector_size);
+        // start with the first sector, so that no sector too many is read
+        const size_t skip = (size_t) (a_off % a_img_info->sector_size);
+        len_tmp = roundup(skip + a_len, a_img_info->sector_size);
         if ((buf2 = (char *) tsk_malloc(len_tmp)) == NULL) {
             return -1;
         }
-        nbytes = a_img_info->read(a_img_info, a_off, buf2, len_tmp);
-        if ((nbytes > 0) && (nbytes < (ssize_t) a_len)) {
-            memcpy(a_buf, buf2, nbytes);
+        nbytes = a_img_info->read(a_img_info, a_off - skip, buf2, len_tmp);
+        if (nbytes < 0) {
+            free(buf2);
+            return -1;
         }
-        else {
-            memcpy(a_buf, buf2, a_len);
+        nbytes = (nbytes > (ssize_t) skip) ? nbytes - (ssize_t) skip : 0;
+        if (nbytes > (ssize_t) a_len) {
             nbytes = (ssize_t)a_len;
         }
+        memcpy(a_buf, buf2 + skip, nbytes);
         free(buf2);
     }
     else {
@@ -99,6 +103,14 @@ tsk_img_read(TSK_IMG_INFO * a_img_info, TSK_OFF_T a_off,
         return -1;
     }
 
+    // TODO: why not just return 0 here (and be POSIX compliant)?
+    if (a_off >= a_img_info->size) {
+        tsk_error_reset();
+        tsk_error_set_errno(TSK_ERR_IMG_READ_OFF);
+        tsk_error_set_errstr("tsk_img_read - %" PRIdOFF, a_off);
+        return -1;
+    }
+
     /* cache_lock is used for both the cache in IMG_INFO and 
      * the shared variables in the img type specific INFO structs.
      * grab it now so that it is held before any reads.
@@ -110,16 +122,6 @@ tsk_img_read(TSK_IMG_INFO * a_img_info, TSK_OFF_T a_off,
         read_count = tsk_img_read_no_cache(a_img_info, a_off, a_buf, a_len);
         tsk_release_lock(&(a_img_info->cache_lock));
         return read_count;
-    }
-
-    // TODO: why not just return 0 here (and be POSIX compliant)?
-    // and why not check earlier for this condition?
-    if (a_off >= a_img_info->size) {
-        tsk_release_lock(&(a_img_info->cache_lock));
-        tsk_error_reset();
-        tsk_error_set_errno(TSK_ERR_IMG_READ_OFF);
-        tsk_error_set_errstr("tsk_img_read - %" PRIdOFF, a_off);
-        return -1;
     }
 
     /* See if the requested length is going to be too long.
