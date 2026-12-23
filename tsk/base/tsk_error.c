@@ -134,7 +134,7 @@ static pthread_once_t pt_tls_key_once = PTHREAD_ONCE_INIT;
 
 /* Fallback used only when per-thread allocation fails under OOM conditions.
  * Not thread-safe, but prevents a crash when error reporting is best-effort. */
-static TSK_ERROR_INFO tsk_error_fallback_info = { 0, {0}, {0}, {0} };
+static TSK_ERROR_INFO tsk_error_fallback_info = { 0, {0}, {0}, {0}, 0, {0} };
 
 static void
 free_error_info(void *per_thread_error_info)
@@ -164,6 +164,8 @@ tsk_error_get_info()
             ptr->errstr[0] = 0;
             ptr->errstr2[0] = 0;
             ptr->errstr_print[0] = 0;
+            ptr->skipped = 0;
+            ptr->skipped_errstr[0] = 0;
         }
         (void) pthread_setspecific(pt_tls_key, ptr);
     }

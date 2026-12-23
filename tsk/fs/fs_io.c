@@ -79,6 +79,38 @@ fs_prepost_read(TSK_FS_INFO * a_fs, TSK_OFF_T a_off, char *a_buf,
 }
 
 /**
+ * \internal
+ * Code that can go on without the data it wanted to read, like the walks over
+ * a whole file system, calls this after an error. One unreadable place of the
+ * image must not hide what is in the others.
+ * @returns 1 if the last error is a failed read of the image, also after its
+ * end. The error is counted and reset then, TskAuto reports the number.
+ * 0 if it is another error.
+ */
+uint8_t
+tsk_fs_skip_read_error()
+{
+    TSK_ERROR_INFO *info = tsk_error_get_info();
+
+    if (info == NULL || (info->t_errno != TSK_ERR_IMG_READ
+            && info->t_errno != TSK_ERR_IMG_READ_OFF
+            && info->t_errno != TSK_ERR_FS_READ))
+        return 0;
+
+    // a damaged size in the metadata must not lead to an endless loop
+    if (info->skipped >= 100000000)
+        return 0;
+
+    if (info->skipped++ == 0)
+        snprintf(info->skipped_errstr, sizeof(info->skipped_errstr), "%s",
+            tsk_error_get());
+    if (tsk_verbose)
+        tsk_error_print(stderr);
+    tsk_error_reset();
+    return 1;
+}
+
+/**
  * \ingroup fslib
  * Read arbitrary data from inside of the file system.
  * @param a_fs The file system handle.

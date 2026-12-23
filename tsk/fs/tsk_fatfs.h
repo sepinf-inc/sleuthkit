@@ -273,6 +273,8 @@ extern "C" {
 
         struct {
             uint64_t first_sector_of_alloc_bitmap;
+            uint64_t bad_sector_of_alloc_bitmap;        // last one that can't be read, needs no lock because it only saves reads
+            time_t bad_sector_time;     // when that was
             uint64_t length_of_alloc_bitmap_in_bytes;
         } EXFATFS_INFO;
 	};

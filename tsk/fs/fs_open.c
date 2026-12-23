@@ -188,6 +188,8 @@ tsk_fs_open_img_decrypt(TSK_IMG_INFO * a_img_info, TSK_OFF_T a_offset,
         char errorStrToPreserve[TSK_ERROR_STRING_MAX_LENGTH + 1];
 
         for (i = 0; i < sizeof(FS_OPENERS)/sizeof(FS_OPENERS[0]); ++i) {
+            // failed reads only count for the type that fits
+            const uint32_t skipped = tsk_error_get_info()->skipped;
             if ((fs_info = FS_OPENERS[i].open(
                     a_img_info, a_offset, FS_OPENERS[i].type, a_pass, 1)) != NULL) {
                 // fs opens as type i
@@ -210,6 +212,7 @@ tsk_fs_open_img_decrypt(TSK_IMG_INFO * a_img_info, TSK_OFF_T a_offset,
             }
             else {
                 // fs does not open as type i
+                tsk_error_get_info()->skipped = skipped;
                 
                 // TSK_ERR_FS_BITLOCKER_ERROR is used when we get pretty far into the BitLocker processing but
                 // need something different from the user or find something we can't currently parse. We need

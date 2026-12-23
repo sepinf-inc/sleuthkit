@@ -808,16 +808,30 @@ TSK_RETVAL_ENUM
         return TSK_OK;
 
     /* Walk the files, starting at the given inum */
-    if (tsk_fs_dir_walk(a_fs_info, a_inum,
+    const uint8_t walk_failed = tsk_fs_dir_walk(a_fs_info, a_inum,
             (TSK_FS_DIR_WALK_FLAG_ENUM) (TSK_FS_DIR_WALK_FLAG_RECURSE |
-                m_fileFilterFlags), dirWalkCb, this)) {
-
+                m_fileFilterFlags), dirWalkCb, this);
+    if (walk_failed) {
         tsk_error_set_errstr2(
             "Error walking directory in file system at offset %" PRIdOFF, a_fs_info->offset);
         registerError();
-        return TSK_ERR;
     }
-    
+
+    // report the parts of the metadata that were skipped
+    TSK_ERROR_INFO *error_info = tsk_error_get_info();
+    if (error_info != NULL && error_info->skipped > 0) {
+        tsk_error_reset();
+        tsk_error_set_errno(TSK_ERR_FS_READ);
+        tsk_error_set_errstr("%" PRIu32 " reads of metadata failed and were skipped, files can be missing or incomplete. First error: %s",
+            error_info->skipped, error_info->skipped_errstr);
+        tsk_error_set_errstr2("file system at offset %" PRIdOFF, a_fs_info->offset);
+        error_info->skipped = 0;
+        registerError();
+    }
+
+    if (walk_failed)
+        return TSK_ERR;
+
     if (m_stopAllProcessing)
         return TSK_STOP;
 
