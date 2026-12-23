@@ -125,7 +125,8 @@ class APFSPool : public TSKPool {
 
   const std::vector<nx_version> known_versions() const;
 
-  const std::vector<range> unallocated_ranges() const final;
+  const std::vector<range> unallocated_ranges(
+      metadata_errors *errors = nullptr) const final;
 
   std::unique_ptr<APFSSuperblock> nx(bool validate = false) const;
 

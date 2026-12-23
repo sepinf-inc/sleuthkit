@@ -11,6 +11,7 @@
 #pragma once
 
 #include <cstdint>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -23,6 +24,31 @@ class TSKPool {
   using range = struct {
     uint64_t start_block;
     uint64_t num_blocks;
+  };
+
+  // Errors in damaged metadata, when the rest of it is still used
+  struct metadata_errors {
+    uint32_t count{0};
+    std::string first{};
+
+    inline void add(const std::string &error) {
+      if (count++ == 0) {
+        first = error;
+      }
+    }
+
+    inline void add(const metadata_errors &other) {
+      if (count == 0) {
+        first = other.first;
+      }
+      count += other.count;
+    }
+
+    inline std::string message() const {
+      return "damaged metadata (errors: " + std::to_string(count) +
+             "), unallocated space can be missing or wrong. First error: " +
+             first;
+    }
   };
 
   // Not default constructible
@@ -54,7 +80,12 @@ class TSKPool {
   virtual ssize_t read(uint64_t address, char *buf, size_t buf_size) const
       noexcept = 0;
 
-  virtual const std::vector<range> unallocated_ranges() const { return {}; };
+  // If the metadata is damaged, these are the ranges that can still be read.
+  // What is wrong is added to errors, unless it is null.
+  virtual const std::vector<range> unallocated_ranges(
+      metadata_errors * /*errors*/ = nullptr) const {
+    return {};
+  };
 
   TSK_IMG_INFO *getTSKImgInfo(unsigned int index) const { 
       if (index < _members.size()) {

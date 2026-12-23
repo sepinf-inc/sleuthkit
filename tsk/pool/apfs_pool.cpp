@@ -139,8 +139,9 @@ const std::vector<APFSPool::nx_version> APFSPool::known_versions() const {
   return vers;
 }
 
-const std::vector<APFSPool::range> APFSPool::unallocated_ranges() const {
-  return nx()->unallocated_ranges();
+const std::vector<APFSPool::range> APFSPool::unallocated_ranges(
+    metadata_errors* errors) const {
+  return nx()->unallocated_ranges(errors);
 }
 
 void APFSPool::clear_cache() noexcept {

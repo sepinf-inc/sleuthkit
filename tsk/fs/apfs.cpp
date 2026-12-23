@@ -147,7 +147,19 @@ APFSBlock::APFSBlock(const APFSPool& pool, const apfs_block_num block_num)
   const auto sz =
       pool.read(block_num * APFS_BLOCK_SIZE, _storage.data(), APFS_BLOCK_SIZE);
   if (sz != APFS_BLOCK_SIZE) {
-    throw std::runtime_error("could not read APFSBlock");
+    // The callers replace the error of the image, so keep its text here
+    throw std::runtime_error(
+        sz < 0 ? std::string("could not read APFSBlock: ") +
+                     tsk_error_get_errstr()
+               : "could not read APFSBlock");
+  }
+}
+
+static void add_error(APFSPool::metadata_errors* errors,
+                      const std::string& error, const char* place,
+                      uint64_t block_num) {
+  if (errors != nullptr) {
+    errors->add(error + " (" + place + " " + std::to_string(block_num) + ")");
   }
 }
 
@@ -330,8 +342,8 @@ APFSSuperblock::ephemeral_objects() const {
   return objects;
 }
 
-const std::vector<APFSSpaceman::range> APFSSuperblock::free_queue_ranges()
-    const {
+const std::vector<APFSSpaceman::range> APFSSuperblock::free_queue_ranges(
+    APFSPool::metadata_errors* errors) const {
   std::vector<APFSSpaceman::range> v{};
 
   auto objects = ephemeral_objects();
@@ -364,21 +376,18 @@ const std::vector<APFSSpaceman::range> APFSSuperblock::free_queue_ranges()
       }
     } catch (const std::exception& e) {
       // Only the ranges of this node are lost
-      if (tsk_verbose) {
-        tsk_fprintf(stderr, "APFSSuperblock::free_queue_ranges: %s\n",
-                    e.what());
-      }
+      add_error(errors, e.what(), "block", block);
     }
   }
 
   return v;
 }
 
-const std::vector<APFSSpaceman::range> APFSSuperblock::unallocated_ranges()
-    const {
-  auto ranges = spaceman().unallocated_ranges();
+const std::vector<APFSSpaceman::range> APFSSuperblock::unallocated_ranges(
+    APFSPool::metadata_errors* errors) const {
+  auto ranges = spaceman().unallocated_ranges(errors);
 
-  const auto queue = free_queue_ranges();
+  const auto queue = free_queue_ranges(errors);
   std::copy(queue.begin(), queue.end(), std::back_inserter(ranges));
   std::sort(ranges.begin(), ranges.end(), [](const auto& a, const auto& b) {
     return (a.start_block < b.start_block);
@@ -884,6 +893,31 @@ APFSSpaceman::APFSSpaceman(const APFSPool& pool, const apfs_block_num block_num)
   }
 }
 
+const std::vector<apfs_block_num> APFSSpaceman::entries(
+    APFSPool::metadata_errors& errors) const {
+  const auto& dev = sm()->devs[APFS_SD_MAIN];
+  uint64_t count = dev.cab_count == 0 ? dev.cib_count : dev.cab_count;
+
+  // Only use the part of the list that is inside the object
+  const uint64_t max_count =
+      dev.addr_offset < _storage.size()
+          ? (_storage.size() - dev.addr_offset) / sizeof(apfs_block_num)
+          : 0;
+  if (count > max_count) {
+    add_error(&errors, "APFSSpaceman: invalid block list", "block",
+              block_num());
+    count = max_count;
+  }
+
+  std::vector<apfs_block_num> v(count);
+  if (count > 0) {
+    memcpy(v.data(), _storage.data() + dev.addr_offset,
+           count * sizeof(apfs_block_num));
+  }
+
+  return v;
+}
+
 const std::vector<APFSSpacemanCIB::bm_entry>& APFSSpaceman::bm_entries() const {
   if (!_bm_entries.empty()) {
     return _bm_entries;
@@ -910,52 +944,56 @@ const std::vector<APFSSpacemanCIB::bm_entry>& APFSSpaceman::bm_entries() const {
   auto& bm_entries = _bm_entries;
 #endif
 
-  // Check that the list of CIB or CAB blocks is inside the object
-  const auto& dev = sm()->devs[APFS_SD_MAIN];
-  const uint64_t count = dev.cab_count == 0 ? dev.cib_count : dev.cab_count;
-  if (dev.addr_offset + count * sizeof(apfs_block_num) > _storage.size()) {
-    throw std::runtime_error("APFSSpaceman: invalid block list");
-  }
+  APFSPool::metadata_errors errors{};
 
   const auto cib_blocks = [&] {
     std::vector<apfs_block_num> v{};
 
-    const auto entries = this->entries();
+    const auto entries = this->entries(errors);
 
     // Is the next level cib?
     if (sm()->devs[APFS_SD_MAIN].cab_count == 0) {
       // Our entires contain the cib blocks
-      for (auto i = 0U; i < sm()->devs[APFS_SD_MAIN].cib_count; i++) {
-        v.emplace_back(entries[i]);
-      }
-
-      return v;
+      return entries;
     }
 
     // The next level is cab, not cib so we need to recurse them
-    for (auto i = 0U; i < sm()->devs[APFS_SD_MAIN].cab_count; i++) {
-      const APFSSpacemanCAB cab(_pool, entries[i]);
-      const auto cab_entries = cab.cib_blocks();
+    for (const auto block : entries) {
+      try {
+        const APFSSpacemanCAB cab(_pool, block);
+        const auto cab_entries = cab.cib_blocks();
 
-      // Append the blocks to the vector
-      std::copy(cab_entries.begin(), cab_entries.end(), std::back_inserter(v));
+        // Append the blocks to the vector
+        std::copy(cab_entries.begin(), cab_entries.end(),
+                  std::back_inserter(v));
+      } catch (const std::exception& e) {
+        // Only the chunks of this block are lost
+        add_error(&errors, e.what(), "block", block);
+      }
     }
 
     return v;
   }();
 
   for (const auto block : cib_blocks) {
-    const APFSSpacemanCIB cib(_pool, block);
+    try {
+      const APFSSpacemanCIB cib(_pool, block);
 
-    const auto entries = cib.bm_entries();
+      const auto entries = cib.bm_entries();
 
-    // Append the entries to the vector
-    std::copy(entries.begin(), entries.end(), std::back_inserter(bm_entries));
+      // Append the entries to the vector
+      std::copy(entries.begin(), entries.end(), std::back_inserter(bm_entries));
+    } catch (const std::exception& e) {
+      // Only the chunks of this block are lost
+      add_error(&errors, e.what(), "block", block);
+    }
   }
 
   // Sort the entries by offset
   std::sort(bm_entries.begin(), bm_entries.end(),
             [](const auto& a, const auto& b) { return (a.offset < b.offset); });
+
+  _bm_errors = std::move(errors);
 
 #ifdef TSK_MULTITHREAD_LIB
   // Now that we're fully initialized we can now move our initialized vector
@@ -966,11 +1004,33 @@ const std::vector<APFSSpacemanCIB::bm_entry>& APFSSpaceman::bm_entries() const {
   return _bm_entries;
 }
 
-const std::vector<APFSSpaceman::range> APFSSpaceman::unallocated_ranges()
-    const {
+const std::vector<APFSSpaceman::range> APFSSpaceman::unallocated_ranges(
+    APFSPool::metadata_errors* errors) const {
   std::vector<range> v{};
 
-  for (const auto& entry : bm_entries()) {
+  // A bitmap has one bit for each block. A chunk without one is entirely free.
+  constexpr uint32_t max_blocks = APFS_BLOCK_SIZE * 8;
+
+  const auto& entries = bm_entries();
+  if (errors != nullptr) {
+    errors->add(_bm_errors);
+  }
+
+  for (auto entry : entries) {
+    if (entry.total_blocks == 0 || entry.total_blocks > max_blocks ||
+        entry.free_blocks > entry.total_blocks ||
+        (entry.bm_block == 0 && entry.free_blocks != entry.total_blocks)) {
+      add_error(errors, "APFSSpaceman: invalid number of blocks",
+                "chunk at block", entry.offset);
+
+      // Go on: the bitmap says which blocks are free. Without one all are free,
+      // unless the count says none: then only the address of the bitmap is lost.
+      entry.total_blocks = std::min(entry.total_blocks, max_blocks);
+      if (entry.bm_block == 0 && entry.free_blocks != 0) {
+        entry.free_blocks = entry.total_blocks;
+      }
+    }
+
     if (entry.free_blocks == 0) {
       // No free ranges to add
       continue;
@@ -990,13 +1050,18 @@ const std::vector<APFSSpaceman::range> APFSSpaceman::unallocated_ranges()
       continue;
     }
 
-    // We've got to enumerate the bitmap block for it's ranges
-    const auto ranges = APFSBitmapBlock{_pool, entry}.unallocated_ranges();
+    try {
+      // We've got to enumerate the bitmap block for it's ranges
+      const auto ranges = APFSBitmapBlock{_pool, entry}.unallocated_ranges();
 
-    // TODO(JTS): We could possibly de-duplicate the first range if it's
-    // contiguous with the last range, but the overhead might outweigh the
-    // convenience
-    std::copy(ranges.begin(), ranges.end(), std::back_inserter(v));
+      // TODO(JTS): We could possibly de-duplicate the first range if it's
+      // contiguous with the last range, but the overhead might outweigh the
+      // convenience
+      std::copy(ranges.begin(), ranges.end(), std::back_inserter(v));
+    } catch (const std::exception& e) {
+      // Only the free blocks of this chunk are lost
+      add_error(errors, e.what(), "chunk at block", entry.offset);
+    }
   }
 
   return v;

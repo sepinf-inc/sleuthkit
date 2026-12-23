@@ -836,6 +836,7 @@ class APFSSpacemanCAB : public APFSObject {
 
 class APFSSpaceman : public APFSObject {
   mutable std::vector<APFSSpacemanCIB::bm_entry> _bm_entries{};
+  mutable APFSPool::metadata_errors _bm_errors{};  // Found reading the entries
 
 #ifdef TSK_MULTITHREAD_LIB
   mutable std::mutex _bm_entries_init_lock;
@@ -846,15 +847,15 @@ class APFSSpaceman : public APFSObject {
     return reinterpret_cast<const apfs_spaceman *>(_storage.data());
   }
 
-  inline const apfs_block_num *entries() const noexcept {
-    return reinterpret_cast<const apfs_block_num *>(
-        (uintptr_t)sm() + sm()->devs[APFS_SD_MAIN].addr_offset);
-  }
+  // Blocks of the CIBs or, in a container that has them, of the CABs
+  const std::vector<apfs_block_num> entries(
+      APFSPool::metadata_errors &errors) const;
 
  public:
   using APFSObject::APFSObject;
   APFSSpaceman(const APFSPool &pool, const apfs_block_num block_num);
 
+  // Without the ones of the blocks that are damaged
   const std::vector<APFSSpacemanCIB::bm_entry> &bm_entries() const;
 
   using range = APFSPool::range;
@@ -870,7 +871,8 @@ class APFSSpaceman : public APFSObject {
 
   // Ranges that are free in the bitmaps, without the ones in the free queue
   // (see APFSSuperblock::unallocated_ranges)
-  const std::vector<range> unallocated_ranges() const;
+  const std::vector<range> unallocated_ranges(
+      APFSPool::metadata_errors *errors = nullptr) const;
 };
 
 class APFSBitmapBlock : public APFSBlock {
@@ -1012,11 +1014,13 @@ class APFSSuperblock : public APFSObject {
 
   // Ranges freed by the last transactions, which stay in the free queue of the
   // space manager until they are marked as free in the bitmaps
-  const std::vector<APFSSpaceman::range> free_queue_ranges() const;
+  const std::vector<APFSSpaceman::range> free_queue_ranges(
+      APFSPool::metadata_errors *errors = nullptr) const;
 
   // Ranges that nothing uses in this checkpoint: the ones that are free in the
   // bitmaps and the ones in the free queue
-  const std::vector<APFSSpaceman::range> unallocated_ranges() const;
+  const std::vector<APFSSpaceman::range> unallocated_ranges(
+      APFSPool::metadata_errors *errors = nullptr) const;
 
   const std::vector<uint64_t> volume_oids() const;
 

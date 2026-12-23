@@ -23,13 +23,24 @@ ssize_t tsk_pool_read(TSK_POOL_INFO *a_pool, TSK_OFF_T a_off, char *a_buf,
   return pool->read(a_off, a_buf, a_len);
 }
 
-// Returns NULL if there are no unallocated blocks, and also if they can't be
-// read because the pool is damaged. In this case the error is set.
-TSK_FS_ATTR_RUN *tsk_pool_unallocated_runs(const TSK_POOL_INFO *a_pool) try {
+static void set_unallocated_error(const TSK_POOL_INFO *a_pool,
+                                  const char *a_error) {
   tsk_error_reset();
+  tsk_error_set_errno(TSK_ERR_POOL_GENPOOL);
+  tsk_error_set_errstr("tsk_pool_unallocated_runs: %s", a_error);
+  tsk_error_set_errstr2("pool at offset %" PRIdOFF, a_pool->img_offset);
+}
 
+// Returns NULL if there are no unallocated blocks. If the pool is damaged, the
+// error is set and the runs are the ones that can still be read. So the error
+// must be checked also if there are runs.
+TSK_FS_ATTR_RUN *tsk_pool_unallocated_runs(const TSK_POOL_INFO *a_pool) try {
   const auto pool = static_cast<TSKPool *>(a_pool->impl);
-  const auto ranges = pool->unallocated_ranges();
+  TSKPool::metadata_errors errors{};
+  const auto ranges = pool->unallocated_ranges(&errors);
+
+  // A read that only worked at the second attempt leaves its error behind
+  tsk_error_reset();
 
   TSK_FS_ATTR_RUN *data_run_head = nullptr;
   TSK_FS_ATTR_RUN *data_run_last = nullptr;
@@ -61,10 +72,12 @@ TSK_FS_ATTR_RUN *tsk_pool_unallocated_runs(const TSK_POOL_INFO *a_pool) try {
     data_run_last = data_run;
   }
 
+  if (errors.count > 0) {
+    set_unallocated_error(a_pool, errors.message().c_str());
+  }
+
   return data_run_head;
 } catch (const std::exception &e) {
-  tsk_error_reset();
-  tsk_error_set_errno(TSK_ERR_POOL_GENPOOL);
-  tsk_error_set_errstr("tsk_pool_unallocated_runs: %s", e.what());
+  set_unallocated_error(a_pool, e.what());
   return nullptr;
 }
