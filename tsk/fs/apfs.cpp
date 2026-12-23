@@ -328,18 +328,40 @@ const std::vector<apfs_block_num> APFSSuperblock::checkpoint_desc_blocks()
   return v;
 }
 
-const std::unordered_map<uint64_t, apfs_block_num>
+const std::unordered_map<uint64_t, APFSSuperblock::ephemeral_object>
 APFSSuperblock::ephemeral_objects() const {
-  std::unordered_map<uint64_t, apfs_block_num> objects{};
+  std::unordered_map<uint64_t, ephemeral_object> objects{};
 
   for (const auto block : checkpoint_desc_blocks()) {
     APFSCheckpointMap{_pool, block}.for_each_object(
-        [&objects](uint64_t oid, apfs_block_num paddr) {
-          objects[oid] = paddr;
+        [&objects](uint64_t oid, apfs_block_num paddr, uint32_t size) {
+          objects[oid] = ephemeral_object{paddr, size};
         });
   }
 
   return objects;
+}
+
+const std::vector<apfs_block_num> APFSSuperblock::ephemeral_object_blocks(
+    const ephemeral_object& object) const {
+  // Only objects of one or two blocks are known. The limit makes a damaged size
+  // harmless.
+  constexpr uint32_t max_blocks = 16;
+  const auto count = std::min(object.size / APFS_BLOCK_SIZE, max_blocks);
+
+  // The data area is a ring buffer: an object that reaches its end goes on at
+  // its beginning
+  const uint64_t area = sb()->chkpt_data_block_count;
+  const uint64_t index = object.block - sb()->chkpt_data_base_addr;
+
+  std::vector<apfs_block_num> v{object.block};
+  for (auto i = 1U; i < count; i++) {
+    v.emplace_back(index < area
+                       ? sb()->chkpt_data_base_addr + (index + i) % area
+                       : object.block + i);
+  }
+
+  return v;
 }
 
 const std::vector<APFSSpaceman::range> APFSSuperblock::free_queue_ranges(
@@ -359,7 +381,7 @@ const std::vector<APFSSpaceman::range> APFSSuperblock::free_queue_ranges(
     }
 
     // Each node is read only once, so a loop in a damaged tree is harmless
-    const auto block = it->second;
+    const auto block = it->second.block;
     objects.erase(it);
 
     try {
@@ -450,7 +472,8 @@ const APFSSpaceman& APFSSuperblock::spaceman() const {
     throw std::runtime_error("APFSSuperblock::spaceman: object not found");
   }
 
-  _spaceman = std::make_unique<APFSSpaceman>(_pool, it->second);
+  _spaceman = std::make_unique<APFSSpaceman>(
+      _pool, ephemeral_object_blocks(it->second));
 
   return *_spaceman;
 }
@@ -898,8 +921,9 @@ APFSCheckpointMap::APFSCheckpointMap(const APFSPool& pool,
   }
 }
 
-APFSSpaceman::APFSSpaceman(const APFSPool& pool, const apfs_block_num block_num)
-    : APFSObject(pool, block_num), _bm_entries{} {
+APFSSpaceman::APFSSpaceman(const APFSPool& pool,
+                           const std::vector<apfs_block_num>& blocks)
+    : APFSObject(pool, blocks.front()), _bm_entries{}, _blocks{blocks} {
   if (obj_type() != APFS_OBJ_TYPE_SPACEMAN) {
     throw std::runtime_error("APFSSpaceman: invalid object type");
   }
@@ -911,9 +935,10 @@ const std::vector<apfs_block_num> APFSSpaceman::entries(
   uint64_t count = dev.cab_count == 0 ? dev.cib_count : dev.cab_count;
 
   // Only use the part of the list that is inside the object
+  const uint64_t size = _blocks.size() * APFS_BLOCK_SIZE;
   const uint64_t max_count =
-      dev.addr_offset < _storage.size()
-          ? (_storage.size() - dev.addr_offset) / sizeof(apfs_block_num)
+      dev.addr_offset < size
+          ? (size - dev.addr_offset) / sizeof(apfs_block_num)
           : 0;
   if (count > max_count) {
     add_error(&errors, "APFSSpaceman: invalid block list", "block",
@@ -921,10 +946,23 @@ const std::vector<apfs_block_num> APFSSpaceman::entries(
     count = max_count;
   }
 
+  // Read the other blocks that the list needs. One that can't be read is left
+  // as zeros: its entries will be reported as errors, as block 0 is not a CIB.
+  const uint64_t end = dev.addr_offset + count * sizeof(apfs_block_num);
+  std::vector<char> data(_storage.begin(), _storage.end());
+  for (size_t i = 1; count > 0 && i * APFS_BLOCK_SIZE < end; i++) {
+    data.resize((i + 1) * APFS_BLOCK_SIZE);
+    try {
+      const APFSBlock block{_pool, _blocks[i]};
+      std::copy_n(block.data(), APFS_BLOCK_SIZE, &data[i * APFS_BLOCK_SIZE]);
+    } catch (const std::exception& e) {
+      add_error(&errors, e.what(), "block", _blocks[i]);
+    }
+  }
+
   std::vector<apfs_block_num> v(count);
   if (count > 0) {
-    memcpy(v.data(), _storage.data() + dev.addr_offset,
-           count * sizeof(apfs_block_num));
+    memcpy(v.data(), &data[dev.addr_offset], count * sizeof(apfs_block_num));
   }
 
   return v;
