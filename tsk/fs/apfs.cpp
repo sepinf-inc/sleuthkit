@@ -395,11 +395,23 @@ const std::vector<APFSSpaceman::range> APFSSuperblock::unallocated_ranges(
 
   // Join the ranges that touch: deleted data can go on from one to the next
   std::vector<APFSSpaceman::range> v{};
-  for (const auto& r : ranges) {
-    // Damaged structures can have ranges outside the container
-    if (r.num_blocks == 0 || r.start_block >= num_blocks() ||
-        r.num_blocks > num_blocks() - r.start_block) {
+  for (auto r : ranges) {
+    if (r.num_blocks == 0) {
       continue;
+    }
+
+    // Damaged structures can have ranges that go on after the end of the
+    // container. Cut them there, as such a range can also have all the free
+    // chunks before the damaged one.
+    const auto max_blocks =
+        r.start_block < num_blocks() ? num_blocks() - r.start_block : 0;
+    if (r.num_blocks > max_blocks) {
+      add_error(errors, "APFSSuperblock: range outside the container", "block",
+                r.start_block);
+      if (max_blocks == 0) {
+        continue;
+      }
+      r.num_blocks = max_blocks;
     }
 
     if (!v.empty() &&
