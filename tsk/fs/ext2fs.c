@@ -1313,6 +1313,8 @@ ext2fs_inode_walk(TSK_FS_INFO * fs, TSK_INUM_T start_inum,
          * to the application.
          */
         if (ext2fs_dinode_copy(ext2fs, fs_file, inum, dino_buf, ea_buf, ea_buf_len)) {
+            if (tsk_fs_skip_read_error())
+                continue;
             free(dino_buf);
             tsk_fs_file_close(fs_file);
 

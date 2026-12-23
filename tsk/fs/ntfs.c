@@ -4284,6 +4284,8 @@ ntfs_inode_walk(TSK_FS_INFO * fs, TSK_INUM_T start_inum,
                 tsk_error_reset();
                 continue;
             }
+            if (tsk_fs_skip_read_error())
+                continue;
             tsk_fs_file_close(fs_file);
             free(mft);
             return 1;
@@ -4324,6 +4326,8 @@ ntfs_inode_walk(TSK_FS_INFO * fs, TSK_INUM_T start_inum,
                 tsk_error_reset();
                 continue;
             }
+            if (tsk_fs_skip_read_error())
+                continue;
             tsk_fs_file_close(fs_file);
             free(mft);
             return 1;

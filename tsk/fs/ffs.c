@@ -966,6 +966,8 @@ ffs_inode_walk(TSK_FS_INFO * fs, TSK_INUM_T start_inum,
 
 
         if (ffs_dinode_load(ffs, inum, dino_buf)) {
+            if (tsk_fs_skip_read_error())
+                continue;
             tsk_fs_file_close(fs_file);
             free(dino_buf);
             return 1;
@@ -1012,6 +1014,8 @@ ffs_inode_walk(TSK_FS_INFO * fs, TSK_INUM_T start_inum,
          * to the application.
          */
         if (ffs_dinode_copy(ffs, fs_file->meta, inum, dino_buf)) {
+            if (tsk_fs_skip_read_error())
+                continue;
             tsk_fs_file_close(fs_file);
             free(dino_buf);
             return 1;

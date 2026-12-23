@@ -1353,6 +1353,10 @@ fatfs_inode_walk(TSK_FS_INFO *a_fs, TSK_INUM_T a_start_inum,
                 tsk_error_set_errstr2
                     ("%s (root dir): sector: %" PRIuDADDR,
                     func_name, sect);
+                if (tsk_fs_skip_read_error()) {
+                    sect++;
+                    continue;
+                }
                 tsk_fs_file_close(fs_file);
                 free(dir_sectors_bitmap);
                 free(dino_buf);
@@ -1374,6 +1378,10 @@ fatfs_inode_walk(TSK_FS_INFO *a_fs, TSK_INUM_T a_start_inum,
              * not allocated and the UNALLOCATED inode selection flag is not 
              * set. */
             cluster_is_alloc = fatfs_is_sectalloc(fatfs, sect);
+            if ((cluster_is_alloc == -1) && tsk_fs_skip_read_error()) {
+                /* The status is unknown, search it like an unallocated one. */
+                cluster_is_alloc = 0;
+            }
             if ((cluster_is_alloc == 0)
                 && ((flags & TSK_FS_META_FLAG_UNALLOC) == 0)) {
                 sect += fatfs->csize;
@@ -1413,6 +1421,10 @@ fatfs_inode_walk(TSK_FS_INFO *a_fs, TSK_INUM_T a_start_inum,
                 }
                 tsk_error_set_errstr2("%s: sector: %"
                     PRIuDADDR, func_name, sect);
+                if (tsk_fs_skip_read_error()) {
+                    sect += num_sectors_to_process;
+                    continue;
+                }
                 tsk_fs_file_close(fs_file);
                 free(dir_sectors_bitmap);
                 free(dino_buf);
@@ -1496,6 +1508,9 @@ fatfs_inode_walk(TSK_FS_INFO *a_fs, TSK_INUM_T a_start_inum,
                             tsk_error_print(stderr);
                         }
                         tsk_error_reset();
+                        continue;
+                    }
+                    else if (tsk_fs_skip_read_error()) {
                         continue;
                     }
                     else {
