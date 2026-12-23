@@ -37,7 +37,13 @@ static void set_unallocated_error(const TSK_POOL_INFO *a_pool,
 TSK_FS_ATTR_RUN *tsk_pool_unallocated_runs(const TSK_POOL_INFO *a_pool) try {
   const auto pool = static_cast<TSKPool *>(a_pool->impl);
   TSKPool::metadata_errors errors{};
-  const auto ranges = pool->unallocated_ranges(&errors);
+  std::vector<TSKPool::range> ranges{};
+  try {
+    ranges = pool->unallocated_ranges(&errors);
+  } catch (const std::exception &e) {
+    // Nothing can be read, and one of the errors before may be the cause
+    errors.add(e.what());
+  }
 
   // A read that only worked at the second attempt leaves its error behind
   tsk_error_reset();

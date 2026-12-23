@@ -307,21 +307,35 @@ const std::vector<apfs_block_num> APFSSuperblock::checkpoint_desc_blocks()
   for (auto i = 0U; i < sb()->chkpt_desc_len && i < area; i++) {
     const auto block_num =
         sb()->chkpt_desc_base_addr + (sb()->chkpt_desc_index + i) % area;
-    const auto block = APFSObject(_pool, block_num);
 
-    if (!block.validate_checksum()) {
+    try {
+      const auto block = APFSObject(_pool, block_num);
+
+      if (!block.validate_checksum()) {
+        if (tsk_verbose) {
+          tsk_fprintf(stderr,
+                      "APFSSuperblock::checkpoint_desc_blocks: Block %lld did "
+                      "not validate.\n",
+                      block_num);
+        }
+        continue;
+      }
+
+      if (block.xid() == xid() &&
+          block.obj_type() == APFS_OBJ_TYPE_CHECKPOINT_DESC) {
+        v.emplace_back(block_num);
+      }
+    } catch (const std::exception& e) {
+      // It was reported when the pool was opened. The other blocks may be
+      // enough: the last one of a checkpoint only has the superblock.
       if (tsk_verbose) {
         tsk_fprintf(stderr,
-                    "APFSSuperblock::checkpoint_desc_blocks: Block %lld did "
-                    "not validate.\n",
-                    block_num);
+                    "APFSSuperblock::checkpoint_desc_blocks: Block %lld: %s\n",
+                    block_num, e.what());
       }
-      continue;
-    }
-
-    if (block.xid() == xid() &&
-        block.obj_type() == APFS_OBJ_TYPE_CHECKPOINT_DESC) {
-      v.emplace_back(block_num);
+      if (!_pool.is_in_image(block_num)) {
+        break;
+      }
     }
   }
 
