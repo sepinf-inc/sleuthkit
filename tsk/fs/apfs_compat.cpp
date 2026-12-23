@@ -1446,7 +1446,7 @@ uint8_t tsk_apfs_istat(TSK_FS_FILE* fs_file, apfs_istat_info* info) try {
  * to the current file system, just that one of the volumes in the pool or the pool
  * itself is using it.
  */
-TSK_FS_BLOCK_FLAG_ENUM APFSFSCompat::block_getflags(TSK_FS_INFO* fs, TSK_DADDR_T addr) {
+TSK_FS_BLOCK_FLAG_ENUM APFSFSCompat::block_getflags(TSK_FS_INFO* fs, TSK_DADDR_T addr) try {
 
     if (fs->img_info->itype != TSK_IMG_TYPE_POOL) {
         // No way to return an error
@@ -1463,6 +1463,11 @@ TSK_FS_BLOCK_FLAG_ENUM APFSFSCompat::block_getflags(TSK_FS_INFO* fs, TSK_DADDR_T
             return TSK_FS_BLOCK_FLAG_UNALLOC;
         }
     }
+    return TSK_FS_BLOCK_FLAG_ALLOC;
+}
+catch (const std::exception &) {
+    // The space manager can't be read, so the state is unknown. There is no
+    // way to return an error.
     return TSK_FS_BLOCK_FLAG_ALLOC;
 }
 
