@@ -838,8 +838,9 @@ class APFSSpaceman : public APFSObject {
   mutable std::vector<APFSSpacemanCIB::bm_entry> _bm_entries{};
   mutable APFSPool::metadata_errors _bm_errors{};  // Found reading the entries
 
-  // All the blocks of the object. Most containers only need one, but the list
-  // of CIBs of the ones of about 3 to 8.5 TB goes on in a second one.
+  // All the blocks of the object. Most containers only need one. The list of
+  // CIBs can need a second one from about 3 to 8.5 TB. Larger containers have
+  // a short list of CABs, but need more blocks from about 50 TB.
   const std::vector<apfs_block_num> _blocks;
 
 #ifdef TSK_MULTITHREAD_LIB

@@ -267,6 +267,8 @@ uint8_t APFSPoolCompat::poolstat(FILE *hFile) const noexcept try {
       tsk_fprintf(hFile, "|   0x%0.8llx-0x%0.8llx\n", range.start_block,
                   range.start_block + range.num_blocks - 1);
     }
+  } else {
+    errors.add("APFSSuperblock: no valid checkpoint map found");
   }
 
   if (errors.count > 0) {
