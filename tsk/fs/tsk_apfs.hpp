@@ -208,6 +208,14 @@ class APFSBtreeNodeIterator {
     }
   }
 
+  // The constructor throws an exception if a block can't be read, so this
+  // iterator must not be destroyed before the new one exists.
+  void move_to(uint32_t index) {
+    auto node{_node};
+
+    *this = APFSBtreeNodeIterator(std::move(node), index, 0);
+  }
+
  public:
   // Forward iterators must be DefaultConstructible
   APFSBtreeNodeIterator() = default;
@@ -298,13 +306,7 @@ class APFSBtreeNodeIterator {
     // If we're a leaf node then we just need to iterate the count
     if (_node->is_leaf()) {
       if (_index < _node->key_count()) {
-        _index++;
-
-        auto node{std::move(_node)};
-        auto index{_index};
-
-        this->~APFSBtreeNodeIterator();
-        new (this) APFSBtreeNodeIterator(std::move(node), index, 0);
+        move_to(_index + 1);
       }
       return (*this);
     }
@@ -315,13 +317,7 @@ class APFSBtreeNodeIterator {
       return (*this);
     }
 
-    _index++;
-
-    auto node{std::move(_node)};
-    auto index{_index};
-
-    this->~APFSBtreeNodeIterator();
-    new (this) APFSBtreeNodeIterator(std::move(node), index, 0);
+    move_to(_index + 1);
 
     return (*this);
   }
