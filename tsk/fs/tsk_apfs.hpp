@@ -873,6 +873,11 @@ class APFSSpaceman : public APFSObject {
     return sm()->fq[APFS_SFQ_MAIN].tree_oid;
   }
 
+  // Number of blocks in that queue
+  inline uint64_t free_queue_count() const noexcept {
+    return sm()->fq[APFS_SFQ_MAIN].count;
+  }
+
   // Ranges that are free in the bitmaps, without the ones in the free queue
   // (see APFSSuperblock::unallocated_ranges)
   const std::vector<range> unallocated_ranges(
