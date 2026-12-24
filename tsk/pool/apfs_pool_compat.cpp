@@ -257,14 +257,22 @@ uint8_t APFSPoolCompat::poolstat(FILE *hFile) const noexcept try {
     }
   }
 
+  auto errors = _open_errors;
+
   if (has_cdb) {
     tsk_fprintf(hFile, "|\n");
     tsk_fprintf(hFile, "+-> Unallocated Container Blocks\n");
     tsk_fprintf(hFile, "|   ============================\n");
-    for (const auto &range : nx()->unallocated_ranges()) {
+    for (const auto &range : nx()->unallocated_ranges(&errors)) {
       tsk_fprintf(hFile, "|   0x%0.8llx-0x%0.8llx\n", range.start_block,
                   range.start_block + range.num_blocks - 1);
     }
+  } else {
+    errors.add("APFSSuperblock: no valid checkpoint map found");
+  }
+
+  if (errors.count > 0) {
+    throw std::runtime_error(errors.message());
   }
 
   return 0;

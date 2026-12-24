@@ -836,6 +836,12 @@ class APFSSpacemanCAB : public APFSObject {
 
 class APFSSpaceman : public APFSObject {
   mutable std::vector<APFSSpacemanCIB::bm_entry> _bm_entries{};
+  mutable APFSPool::metadata_errors _bm_errors{};  // Found reading the entries
+
+  // All the blocks of the object. Most containers only need one. The list of
+  // CIBs can need a second one from about 3 to 8.5 TB. Larger containers have
+  // a short list of CABs, but need more blocks from about 50 TB.
+  const std::vector<apfs_block_num> _blocks;
 
 #ifdef TSK_MULTITHREAD_LIB
   mutable std::mutex _bm_entries_init_lock;
@@ -846,15 +852,14 @@ class APFSSpaceman : public APFSObject {
     return reinterpret_cast<const apfs_spaceman *>(_storage.data());
   }
 
-  inline const apfs_block_num *entries() const noexcept {
-    return reinterpret_cast<const apfs_block_num *>(
-        (uintptr_t)sm() + sm()->devs[APFS_SD_MAIN].addr_offset);
-  }
+  // Blocks of the CIBs or, in a container that has them, of the CABs
+  const std::vector<apfs_block_num> entries(
+      APFSPool::metadata_errors &errors) const;
 
  public:
-  using APFSObject::APFSObject;
-  APFSSpaceman(const APFSPool &pool, const apfs_block_num block_num);
+  APFSSpaceman(const APFSPool &pool, const std::vector<apfs_block_num> &blocks);
 
+  // Without the ones of the blocks that are damaged
   const std::vector<APFSSpacemanCIB::bm_entry> &bm_entries() const;
 
   using range = APFSPool::range;
@@ -868,9 +873,15 @@ class APFSSpaceman : public APFSObject {
     return sm()->fq[APFS_SFQ_MAIN].tree_oid;
   }
 
+  // Number of blocks in that queue
+  inline uint64_t free_queue_count() const noexcept {
+    return sm()->fq[APFS_SFQ_MAIN].count;
+  }
+
   // Ranges that are free in the bitmaps, without the ones in the free queue
   // (see APFSSuperblock::unallocated_ranges)
-  const std::vector<range> unallocated_ranges() const;
+  const std::vector<range> unallocated_ranges(
+      APFSPool::metadata_errors *errors = nullptr) const;
 };
 
 class APFSBitmapBlock : public APFSBlock {
@@ -1012,11 +1023,13 @@ class APFSSuperblock : public APFSObject {
 
   // Ranges freed by the last transactions, which stay in the free queue of the
   // space manager until they are marked as free in the bitmaps
-  const std::vector<APFSSpaceman::range> free_queue_ranges() const;
+  const std::vector<APFSSpaceman::range> free_queue_ranges(
+      APFSPool::metadata_errors *errors = nullptr) const;
 
   // Ranges that nothing uses in this checkpoint: the ones that are free in the
   // bitmaps and the ones in the free queue
-  const std::vector<APFSSpaceman::range> unallocated_ranges() const;
+  const std::vector<APFSSpaceman::range> unallocated_ranges(
+      APFSPool::metadata_errors *errors = nullptr) const;
 
   const std::vector<uint64_t> volume_oids() const;
 
@@ -1026,8 +1039,17 @@ class APFSSuperblock : public APFSObject {
   // All of them: there is more than one if the objects do not fit in one block
   const std::vector<apfs_block_num> checkpoint_desc_blocks() const;
 
-  // Blocks of the ephemeral objects of the checkpoint, by object id
-  const std::unordered_map<uint64_t, apfs_block_num> ephemeral_objects() const;
+  using ephemeral_object = struct {
+    apfs_block_num block;  // The first one, see ephemeral_object_blocks
+    uint32_t size;         // In bytes
+  };
+
+  // The ephemeral objects of the checkpoint, by object id
+  const std::unordered_map<uint64_t, ephemeral_object> ephemeral_objects()
+      const;
+
+  const std::vector<apfs_block_num> ephemeral_object_blocks(
+      const ephemeral_object &object) const;
 
   Keybag keybag() const;
 
@@ -1044,7 +1066,7 @@ class APFSCheckpointMap : public APFSObject {
   using APFSObject::APFSObject;
   APFSCheckpointMap(const APFSPool &pool, const apfs_block_num block_num);
 
-  // Calls fn(object id, block) for each object
+  // Calls fn(object id, first block, size in bytes) for each object
   template <typename Fn>
   void for_each_object(const Fn &fn) const {
     // The entries that fit in the block, whatever the count says
@@ -1052,7 +1074,8 @@ class APFSCheckpointMap : public APFSObject {
                                sizeof(map()->entries[0]);
 
     for (auto i = 0U; i < map()->count && i < max_count; i++) {
-      fn(map()->entries[i].oid, map()->entries[i].paddr);
+      fn(map()->entries[i].oid, map()->entries[i].paddr,
+         map()->entries[i].size);
     }
   }
 };

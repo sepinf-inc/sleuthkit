@@ -42,7 +42,7 @@ APFSPool::APFSPool(std::vector<img_t>&& imgs, apfs_block_num nx_block_num)
 
   // Check to see if we need to scan for a newer pool
   if (nx_block_num == APFS_POOL_NX_BLOCK_LATEST) {
-    const auto versions = known_versions();
+    const auto versions = known_versions(&_open_errors);
 
     if (versions.empty()) {
       _nx_block_num = APFS_POOL_NX_BLOCK_LAST_KNOWN_GOOD;
@@ -56,8 +56,10 @@ APFSPool::APFSPool(std::vector<img_t>&& imgs, apfs_block_num nx_block_num)
           versions.begin(), versions.end(),
           [](const auto& a, const auto& b) { return a.xid < b.xid; });
 
-      // No need to do anything, we're already the highest version
-      if (highest->xid != nxsb->xid()) {
+      // Block zero often has the same version as the area. Take the one of the
+      // area then, as only there the fields about the checkpoint must be set.
+      // The one of block zero is higher if its copy in the area is damaged.
+      if (highest->xid >= nxsb->xid()) {
         _nx_block_num = highest->nx_block_num;
 
         try {
@@ -114,33 +116,65 @@ ssize_t APFSPool::read(uint64_t address, char* buf, size_t buf_size) const
   return tsk_img_read(_img, address + _offset, buf, buf_size);
 }
 
-const std::vector<APFSPool::nx_version> APFSPool::known_versions() const {
+const std::vector<APFSPool::nx_version> APFSPool::known_versions(
+    metadata_errors* errors) const {
   std::vector<nx_version> vers{};
 
   const auto nxsb = nx();
   const auto sb = nxsb->sb();
 
+  // Not supported, so only the superblock of block zero is left
+  if (bit_is_set(sb->chkpt_desc_block_count, APFS_CHKPT_DESC_TREE)) {
+    if (errors != nullptr) {
+      errors->add(
+          "APFSPool: the checkpoint area is not contiguous, files can be "
+          "missing too");
+    }
+    return vers;
+  }
+
   for (auto addr = sb->chkpt_desc_base_addr;
        addr < sb->chkpt_desc_base_addr + sb->chkpt_desc_block_count; addr++) {
-    APFSObject obj{(*this), addr};
+    try {
+      APFSObject obj{(*this), addr};
 
-    if (obj.obj_type() != APFS_OBJ_TYPE_SUPERBLOCK ||
-        obj.oid() != nxsb->oid()) {
-      continue;
+      if (obj.obj_type() != APFS_OBJ_TYPE_SUPERBLOCK ||
+          obj.oid() != nxsb->oid()) {
+        continue;
+      }
+
+      if (!obj.validate_checksum()) {
+        continue;
+      }
+
+      vers.emplace_back(nx_version{addr, obj.xid()});
+    } catch (const std::exception& e) {
+      // The other ones may be readable. If this was the newest one, and the one
+      // of block zero is older, the pool is opened in an older state.
+      if (tsk_verbose) {
+        tsk_fprintf(stderr, "APFSPool::known_versions: Block %lld: %s\n", addr,
+                    e.what());
+      }
+      if (errors != nullptr) {
+        errors->add(std::string(e.what()) + " (block " + std::to_string(addr) +
+                    " of the checkpoint area, files can be missing too)");
+      }
+      if (!is_in_image(addr)) {
+        break;
+      }
     }
-
-    if (!obj.validate_checksum()) {
-      continue;
-    }
-
-    vers.emplace_back(nx_version{addr, obj.xid()});
   }
 
   return vers;
 }
 
-const std::vector<APFSPool::range> APFSPool::unallocated_ranges() const {
-  return nx()->unallocated_ranges();
+const std::vector<APFSPool::range> APFSPool::unallocated_ranges(
+    metadata_errors* errors) const {
+  if (errors != nullptr) {
+    errors->add(_open_errors);
+  }
+
+  return nx()->unallocated_ranges(errors);
 }
 
 void APFSPool::clear_cache() noexcept {

@@ -12,6 +12,7 @@
 #include "tsk_apfs.hpp"
 
 #include <cstring>
+#include <unordered_set>
 
 // MSVC doesn't define ffs/ffsll.
 #ifdef _MSC_VER
@@ -147,8 +148,29 @@ APFSBlock::APFSBlock(const APFSPool& pool, const apfs_block_num block_num)
   const auto sz =
       pool.read(block_num * APFS_BLOCK_SIZE, _storage.data(), APFS_BLOCK_SIZE);
   if (sz != APFS_BLOCK_SIZE) {
-    throw std::runtime_error("could not read APFSBlock");
+    // The callers replace the error of the image, so keep its text here
+    throw std::runtime_error(
+        sz < 0 ? std::string("could not read APFSBlock: ") +
+                     tsk_error_get_errstr()
+               : "could not read APFSBlock");
   }
+}
+
+static void add_error(APFSPool::metadata_errors* errors,
+                      const std::string& error, const char* place,
+                      uint64_t block_num) {
+  if (errors != nullptr) {
+    errors->add(error + " (" + place + " " + std::to_string(block_num) + ")");
+  }
+}
+
+static uint64_t count_blocks(const std::vector<APFSPool::range>& ranges) {
+  uint64_t count{0};
+  for (const auto& r : ranges) {
+    count += r.num_blocks;
+  }
+
+  return count;
 }
 
 void APFSBlock::decrypt(const uint8_t* key, const uint8_t* key2) noexcept {
@@ -176,35 +198,40 @@ void APFSBlock::dump() const noexcept {
   }
 }
 
+// Calculate the checksum of an object using the modified fletcher's algorithm.
+// It is stored in the first 8 bytes, and covers all the blocks of the object.
+static uint64_t object_checksum(const char* object, size_t size) noexcept {
+  const auto data =
+      reinterpret_cast<const uint32_t*>(object + sizeof(uint64_t));
+  const auto len = (size - sizeof(uint64_t)) / sizeof(uint32_t);
+
+  constexpr uint64_t mod = std::numeric_limits<uint32_t>::max();
+
+  uint64_t sum1{0};
+  uint64_t sum2{0};
+
+  // The sums of less than 360 KB can't overflow, so the slow division is only
+  // needed at the end
+  for (size_t i = 0; i < len; i++) {
+    sum1 += data[i];
+    sum2 += sum1;
+  }
+  sum1 %= mod;
+  sum2 %= mod;
+
+  const auto ck_low = mod - ((sum1 + sum2) % mod);
+  const auto ck_high = mod - ((sum1 + ck_low) % mod);
+
+  return (ck_high << 32) | ck_low;
+}
+
 bool APFSObject::validate_checksum() const noexcept {
   if (obj()->cksum == std::numeric_limits<uint64_t>::max()) {
     return false;
   }
 
-  // Calculate the checksum using the modified fletcher's algorithm
-  const auto checksum = [&]() -> uint64_t {
-    const auto data =
-        reinterpret_cast<const uint32_t*>(_storage.data() + sizeof(uint64_t));
-    const auto len = (_storage.size() - sizeof(uint64_t)) / sizeof(uint32_t);
-
-    constexpr uint64_t mod = std::numeric_limits<uint32_t>::max();
-
-    uint64_t sum1{0};
-    uint64_t sum2{0};
-
-    for (size_t i = 0; i < len; i++) {
-      sum1 = (sum1 + data[i]) % mod;
-      sum2 = (sum2 + sum1) % mod;
-    }
-
-    const auto ck_low = mod - ((sum1 + sum2) % mod);
-    const auto ck_high = mod - ((sum1 + ck_low) % mod);
-
-    return (ck_high << 32) | ck_low;
-  }();
-
   // Compare calculated checksum with the value in the object header
-  return (checksum == obj()->cksum);
+  return (object_checksum(_storage.data(), _storage.size()) == obj()->cksum);
 }
 
 APFSSuperblock::APFSSuperblock(const APFSPool& pool,
@@ -295,59 +322,102 @@ const std::vector<apfs_block_num> APFSSuperblock::checkpoint_desc_blocks()
   for (auto i = 0U; i < sb()->chkpt_desc_len && i < area; i++) {
     const auto block_num =
         sb()->chkpt_desc_base_addr + (sb()->chkpt_desc_index + i) % area;
-    const auto block = APFSObject(_pool, block_num);
 
-    if (!block.validate_checksum()) {
+    try {
+      const auto block = APFSObject(_pool, block_num);
+
+      if (!block.validate_checksum()) {
+        if (tsk_verbose) {
+          tsk_fprintf(stderr,
+                      "APFSSuperblock::checkpoint_desc_blocks: Block %lld did "
+                      "not validate.\n",
+                      block_num);
+        }
+        continue;
+      }
+
+      if (block.xid() == xid() &&
+          block.obj_type() == APFS_OBJ_TYPE_CHECKPOINT_DESC) {
+        v.emplace_back(block_num);
+      }
+    } catch (const std::exception& e) {
+      // APFSPool::known_versions reports it. The other blocks may be enough: the
+      // last one of a checkpoint only has the superblock.
       if (tsk_verbose) {
         tsk_fprintf(stderr,
-                    "APFSSuperblock::checkpoint_desc_blocks: Block %lld did "
-                    "not validate.\n",
-                    block_num);
+                    "APFSSuperblock::checkpoint_desc_blocks: Block %lld: %s\n",
+                    block_num, e.what());
       }
-      continue;
-    }
-
-    if (block.xid() == xid() &&
-        block.obj_type() == APFS_OBJ_TYPE_CHECKPOINT_DESC) {
-      v.emplace_back(block_num);
+      if (!_pool.is_in_image(block_num)) {
+        break;
+      }
     }
   }
 
   return v;
 }
 
-const std::unordered_map<uint64_t, apfs_block_num>
+const std::unordered_map<uint64_t, APFSSuperblock::ephemeral_object>
 APFSSuperblock::ephemeral_objects() const {
-  std::unordered_map<uint64_t, apfs_block_num> objects{};
+  std::unordered_map<uint64_t, ephemeral_object> objects{};
 
   for (const auto block : checkpoint_desc_blocks()) {
     APFSCheckpointMap{_pool, block}.for_each_object(
-        [&objects](uint64_t oid, apfs_block_num paddr) {
-          objects[oid] = paddr;
+        [&objects](uint64_t oid, apfs_block_num paddr, uint32_t size) {
+          objects[oid] = ephemeral_object{paddr, size};
         });
   }
 
   return objects;
 }
 
-const std::vector<APFSSpaceman::range> APFSSuperblock::free_queue_ranges()
-    const {
+const std::vector<apfs_block_num> APFSSuperblock::ephemeral_object_blocks(
+    const ephemeral_object& object) const {
+  // Enough for the space manager of a container of 2,000 TB. The limit keeps a
+  // damaged size harmless.
+  constexpr uint32_t max_blocks = 16;
+  const auto count = std::min(object.size / APFS_BLOCK_SIZE, max_blocks);
+
+  // The data area is a ring buffer: an object that reaches its end goes on at
+  // its beginning
+  const uint64_t area = sb()->chkpt_data_block_count;
+  const uint64_t index = object.block - sb()->chkpt_data_base_addr;
+
+  std::vector<apfs_block_num> v{object.block};
+  for (auto i = 1U; i < count; i++) {
+    v.emplace_back(index < area
+                       ? sb()->chkpt_data_base_addr + (index + i) % area
+                       : object.block + i);
+  }
+
+  return v;
+}
+
+const std::vector<APFSSpaceman::range> APFSSuperblock::free_queue_ranges(
+    APFSPool::metadata_errors* errors) const {
   std::vector<APFSSpaceman::range> v{};
+  APFSPool::metadata_errors found_errors{};
 
   auto objects = ephemeral_objects();
   std::vector<uint64_t> oids{spaceman().free_queue_oid()};
 
   while (!oids.empty()) {
-    const auto it = objects.find(oids.back());
+    const auto oid = oids.back();
+    const auto it = objects.find(oid);
     oids.pop_back();
 
     if (it == objects.end()) {
-      // There is no queue, or the tree is damaged
+      // Without a queue, the id of the root is 0. Any other id must be in the
+      // map, unless the map or the tree is damaged.
+      if (oid != 0) {
+        add_error(&found_errors, "APFSSuperblock: free queue node not found",
+                  "object", oid);
+      }
       continue;
     }
 
     // Each node is read only once, so a loop in a damaged tree is harmless
-    const auto block = it->second;
+    const auto block = it->second.block;
     objects.erase(it);
 
     try {
@@ -364,21 +434,32 @@ const std::vector<APFSSpaceman::range> APFSSuperblock::free_queue_ranges()
       }
     } catch (const std::exception& e) {
       // Only the ranges of this node are lost
-      if (tsk_verbose) {
-        tsk_fprintf(stderr, "APFSSuperblock::free_queue_ranges: %s\n",
-                    e.what());
-      }
+      add_error(&found_errors, e.what(), "block", block);
     }
+  }
+
+  // Shows if a node is missing or belongs to another checkpoint
+  const auto num_free = count_blocks(v);
+  if (found_errors.count == 0 && num_free != spaceman().free_queue_count()) {
+    add_error(&found_errors,
+              "APFSSuperblock: " + std::to_string(num_free) +
+                  " blocks in the free queue instead of " +
+                  std::to_string(spaceman().free_queue_count()),
+              "block", spaceman().block_num());
+  }
+
+  if (errors != nullptr) {
+    errors->add(found_errors);
   }
 
   return v;
 }
 
-const std::vector<APFSSpaceman::range> APFSSuperblock::unallocated_ranges()
-    const {
-  auto ranges = spaceman().unallocated_ranges();
+const std::vector<APFSSpaceman::range> APFSSuperblock::unallocated_ranges(
+    APFSPool::metadata_errors* errors) const {
+  auto ranges = spaceman().unallocated_ranges(errors);
 
-  const auto queue = free_queue_ranges();
+  const auto queue = free_queue_ranges(errors);
   std::copy(queue.begin(), queue.end(), std::back_inserter(ranges));
   std::sort(ranges.begin(), ranges.end(), [](const auto& a, const auto& b) {
     return (a.start_block < b.start_block);
@@ -386,11 +467,23 @@ const std::vector<APFSSpaceman::range> APFSSuperblock::unallocated_ranges()
 
   // Join the ranges that touch: deleted data can go on from one to the next
   std::vector<APFSSpaceman::range> v{};
-  for (const auto& r : ranges) {
-    // Damaged structures can have ranges outside the container
-    if (r.num_blocks == 0 || r.start_block >= num_blocks() ||
-        r.num_blocks > num_blocks() - r.start_block) {
+  for (auto r : ranges) {
+    if (r.num_blocks == 0) {
       continue;
+    }
+
+    // Damaged structures can have ranges that go on after the end of the
+    // container. Cut them there, as such a range can also have all the free
+    // chunks before the damaged one.
+    const auto max_blocks =
+        r.start_block < num_blocks() ? num_blocks() - r.start_block : 0;
+    if (r.num_blocks > max_blocks) {
+      add_error(errors, "APFSSuperblock: range outside the container", "block",
+                r.start_block);
+      if (max_blocks == 0) {
+        continue;
+      }
+      r.num_blocks = max_blocks;
     }
 
     if (!v.empty() &&
@@ -429,7 +522,8 @@ const APFSSpaceman& APFSSuperblock::spaceman() const {
     throw std::runtime_error("APFSSuperblock::spaceman: object not found");
   }
 
-  _spaceman = std::make_unique<APFSSpaceman>(_pool, it->second);
+  _spaceman = std::make_unique<APFSSpaceman>(
+      _pool, ephemeral_object_blocks(it->second));
 
   return *_spaceman;
 }
@@ -877,11 +971,56 @@ APFSCheckpointMap::APFSCheckpointMap(const APFSPool& pool,
   }
 }
 
-APFSSpaceman::APFSSpaceman(const APFSPool& pool, const apfs_block_num block_num)
-    : APFSObject(pool, block_num), _bm_entries{} {
+APFSSpaceman::APFSSpaceman(const APFSPool& pool,
+                           const std::vector<apfs_block_num>& blocks)
+    : APFSObject(pool, blocks.front()), _bm_entries{}, _blocks{blocks} {
   if (obj_type() != APFS_OBJ_TYPE_SPACEMAN) {
     throw std::runtime_error("APFSSpaceman: invalid object type");
   }
+}
+
+const std::vector<apfs_block_num> APFSSpaceman::entries(
+    APFSPool::metadata_errors& errors) const {
+  const auto& dev = sm()->devs[APFS_SD_MAIN];
+  size_t count = dev.cab_count == 0 ? dev.cib_count : dev.cab_count;
+
+  // Only use the part of the list that is inside the object
+  const size_t size = _blocks.size() * APFS_BLOCK_SIZE;
+  const size_t max_count =
+      dev.addr_offset < size
+          ? (size - dev.addr_offset) / sizeof(apfs_block_num)
+          : 0;
+  if (count > max_count) {
+    add_error(&errors, "APFSSpaceman: invalid block list", "block",
+              block_num());
+    count = max_count;
+  }
+
+  // Read the other blocks of the object. One that can't be read is left as
+  // zeros: its entries will be reported as errors, as block 0 is not a CIB.
+  std::vector<char> data(_storage.begin(), _storage.end());
+  data.resize(size);
+  for (size_t i = 1; i < _blocks.size(); i++) {
+    try {
+      const APFSBlock block{_pool, _blocks[i]};
+      std::copy_n(block.data(), APFS_BLOCK_SIZE, &data[i * APFS_BLOCK_SIZE]);
+    } catch (const std::exception& e) {
+      add_error(&errors, e.what(), "block", _blocks[i]);
+    }
+  }
+
+  if (errors.count == 0 &&
+      object_checksum(data.data(), data.size()) != obj()->cksum) {
+    // Most of it is probably right, so go on
+    add_error(&errors, "APFSSpaceman: invalid checksum", "block", block_num());
+  }
+
+  std::vector<apfs_block_num> v(count);
+  if (count > 0) {
+    memcpy(v.data(), &data[dev.addr_offset], count * sizeof(apfs_block_num));
+  }
+
+  return v;
 }
 
 const std::vector<APFSSpacemanCIB::bm_entry>& APFSSpaceman::bm_entries() const {
@@ -910,52 +1049,87 @@ const std::vector<APFSSpacemanCIB::bm_entry>& APFSSpaceman::bm_entries() const {
   auto& bm_entries = _bm_entries;
 #endif
 
-  // Check that the list of CIB or CAB blocks is inside the object
-  const auto& dev = sm()->devs[APFS_SD_MAIN];
-  const uint64_t count = dev.cab_count == 0 ? dev.cib_count : dev.cab_count;
-  if (dev.addr_offset + count * sizeof(apfs_block_num) > _storage.size()) {
-    throw std::runtime_error("APFSSpaceman: invalid block list");
-  }
+  APFSPool::metadata_errors errors{};
+
+  // Each block is only read once. Otherwise a small crafted image could have a
+  // list that needs many GB of memory.
+  std::unordered_set<apfs_block_num> known_blocks{};
+  const auto is_repeated = [&](apfs_block_num block) {
+    if (known_blocks.insert(block).second) {
+      return false;
+    }
+
+    add_error(&errors, "APFSSpaceman: repeated block in the list", "block",
+              block);
+    return true;
+  };
 
   const auto cib_blocks = [&] {
     std::vector<apfs_block_num> v{};
 
-    const auto entries = this->entries();
+    const auto entries = this->entries(errors);
 
     // Is the next level cib?
     if (sm()->devs[APFS_SD_MAIN].cab_count == 0) {
       // Our entires contain the cib blocks
-      for (auto i = 0U; i < sm()->devs[APFS_SD_MAIN].cib_count; i++) {
-        v.emplace_back(entries[i]);
-      }
-
-      return v;
+      return entries;
     }
 
     // The next level is cab, not cib so we need to recurse them
-    for (auto i = 0U; i < sm()->devs[APFS_SD_MAIN].cab_count; i++) {
-      const APFSSpacemanCAB cab(_pool, entries[i]);
-      const auto cab_entries = cab.cib_blocks();
+    for (const auto block : entries) {
+      if (is_repeated(block)) {
+        continue;
+      }
 
-      // Append the blocks to the vector
-      std::copy(cab_entries.begin(), cab_entries.end(), std::back_inserter(v));
+      try {
+        const APFSSpacemanCAB cab(_pool, block);
+        if (!cab.validate_checksum()) {
+          // Most of it is probably right, so go on
+          add_error(&errors, "APFSSpacemanCAB: invalid checksum", "block",
+                    block);
+        }
+
+        const auto cab_entries = cab.cib_blocks();
+
+        // Append the blocks to the vector
+        std::copy(cab_entries.begin(), cab_entries.end(),
+                  std::back_inserter(v));
+      } catch (const std::exception& e) {
+        // Only the chunks of this block are lost
+        add_error(&errors, e.what(), "block", block);
+      }
     }
 
     return v;
   }();
 
   for (const auto block : cib_blocks) {
-    const APFSSpacemanCIB cib(_pool, block);
+    if (is_repeated(block)) {
+      continue;
+    }
 
-    const auto entries = cib.bm_entries();
+    try {
+      const APFSSpacemanCIB cib(_pool, block);
+      if (!cib.validate_checksum()) {
+        // Most of it is probably right, so go on
+        add_error(&errors, "APFSSpacemanCIB: invalid checksum", "block", block);
+      }
 
-    // Append the entries to the vector
-    std::copy(entries.begin(), entries.end(), std::back_inserter(bm_entries));
+      const auto entries = cib.bm_entries();
+
+      // Append the entries to the vector
+      std::copy(entries.begin(), entries.end(), std::back_inserter(bm_entries));
+    } catch (const std::exception& e) {
+      // Only the chunks of this block are lost
+      add_error(&errors, e.what(), "block", block);
+    }
   }
 
   // Sort the entries by offset
   std::sort(bm_entries.begin(), bm_entries.end(),
             [](const auto& a, const auto& b) { return (a.offset < b.offset); });
+
+  _bm_errors = std::move(errors);
 
 #ifdef TSK_MULTITHREAD_LIB
   // Now that we're fully initialized we can now move our initialized vector
@@ -966,11 +1140,34 @@ const std::vector<APFSSpacemanCIB::bm_entry>& APFSSpaceman::bm_entries() const {
   return _bm_entries;
 }
 
-const std::vector<APFSSpaceman::range> APFSSpaceman::unallocated_ranges()
-    const {
+const std::vector<APFSSpaceman::range> APFSSpaceman::unallocated_ranges(
+    APFSPool::metadata_errors* errors) const {
   std::vector<range> v{};
 
-  for (const auto& entry : bm_entries()) {
+  // A bitmap has one bit for each block. A chunk without one is entirely free.
+  constexpr uint32_t max_blocks = APFS_BLOCK_SIZE * 8;
+
+  const auto& entries = bm_entries();
+  auto found_errors = _bm_errors;
+
+  for (auto entry : entries) {
+    const bool is_valid =
+        entry.total_blocks > 0 && entry.total_blocks <= max_blocks &&
+        entry.free_blocks <= entry.total_blocks &&
+        (entry.bm_block != 0 || entry.free_blocks == entry.total_blocks);
+    if (!is_valid) {
+      add_error(&found_errors, "APFSSpaceman: invalid number of blocks",
+                "chunk at block", entry.offset);
+
+      // Go on: the bitmap says which blocks are free, and what is after the end
+      // of the container is cut later. Without a bitmap all are free, unless the
+      // count says none: then only the address of the bitmap is lost.
+      entry.total_blocks = max_blocks;
+      if (entry.bm_block == 0 && entry.free_blocks != 0) {
+        entry.free_blocks = entry.total_blocks;
+      }
+    }
+
     if (entry.free_blocks == 0) {
       // No free ranges to add
       continue;
@@ -990,13 +1187,42 @@ const std::vector<APFSSpaceman::range> APFSSpaceman::unallocated_ranges()
       continue;
     }
 
-    // We've got to enumerate the bitmap block for it's ranges
-    const auto ranges = APFSBitmapBlock{_pool, entry}.unallocated_ranges();
+    try {
+      // We've got to enumerate the bitmap block for it's ranges
+      const auto ranges = APFSBitmapBlock{_pool, entry}.unallocated_ranges();
 
-    // TODO(JTS): We could possibly de-duplicate the first range if it's
-    // contiguous with the last range, but the overhead might outweigh the
-    // convenience
-    std::copy(ranges.begin(), ranges.end(), std::back_inserter(v));
+      // Bitmaps have no checksum, but the number of free blocks is known
+      const auto num_free = count_blocks(ranges);
+      if (is_valid && num_free != entry.free_blocks) {
+        add_error(&found_errors,
+                  "APFSBitmapBlock: " + std::to_string(num_free) +
+                      " free blocks instead of " +
+                      std::to_string(entry.free_blocks),
+                  "chunk at block", entry.offset);
+      }
+
+      // TODO(JTS): We could possibly de-duplicate the first range if it's
+      // contiguous with the last range, but the overhead might outweigh the
+      // convenience
+      std::copy(ranges.begin(), ranges.end(), std::back_inserter(v));
+    } catch (const std::exception& e) {
+      // Only the free blocks of this chunk are lost
+      add_error(&found_errors, e.what(), "chunk at block", entry.offset);
+    }
+  }
+
+  // Shows if a part of the list is missing or belongs to another checkpoint
+  const auto num_free = count_blocks(v);
+  if (found_errors.count == 0 && num_free != num_free_blocks()) {
+    add_error(&found_errors,
+              "APFSSpaceman: " + std::to_string(num_free) +
+                  " free blocks instead of " +
+                  std::to_string(num_free_blocks()),
+              "block", block_num());
+  }
+
+  if (errors != nullptr) {
+    errors->add(found_errors);
   }
 
   return v;
@@ -1023,7 +1249,8 @@ const std::vector<APFSSpacemanCIB::bm_entry> APFSSpacemanCIB::bm_entries()
   const auto entries = cib()->entries;
   for (auto i = 0U; i < cib()->entry_count; i++) {
     const auto& entry = entries[i];
-    v.emplace_back(bm_entry{entry.addr, entry.block_count, entry.free_count,
+    v.emplace_back(bm_entry{entry.addr, entry.block_count & APFS_CI_COUNT_MASK,
+                            entry.free_count & APFS_CI_COUNT_MASK,
                             entry.bm_addr});
   }
 

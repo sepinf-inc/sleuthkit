@@ -124,6 +124,10 @@ static_assert(sizeof(apfs_prange) == 0x10, "improperly aligned struct");
 #define APFS_NXSB_FLAGS_RESERVED_2 0x00000002LL
 #define APFS_NXSB_FLAGS_CRYPTO_SW 0x00000004LL
 
+// Flag of chkpt_desc_block_count: the area is not contiguous, and its address is
+// the object id of a tree with its parts
+#define APFS_CHKPT_DESC_TREE 0x80000000
+
 typedef struct {
   apfs_obj_header obj_hdr;                          // 0x00
   uint32_t magic;                                   // 0x20 (NXSB)
@@ -473,6 +477,9 @@ typedef struct {
   uint64_t cib_blocks[0];      // 0x28
 } apfs_spaceman_cab;
 static_assert(sizeof(apfs_spaceman_cab) == 0x28, "improperly aligned struct");
+
+// The other bits of block_count and free_count of a chunk are reserved
+#define APFS_CI_COUNT_MASK 0x000FFFFF
 
 // Type 7
 typedef struct {

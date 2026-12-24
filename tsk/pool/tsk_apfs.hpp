@@ -78,6 +78,7 @@ class APFSPool : public TSKPool {
 
   apfs_block_num _nx_block_num;
   std::vector<apfs_block_num> _vol_blocks;
+  metadata_errors _open_errors{};  // Found while the pool was opened
 
   // TODO(JTS): make thread safe if needed. The locking in the higher-level APIs should prevent issues.
   mutable std::unordered_map<apfs_block_num, lw_shared_ptr<APFSBlock>>
@@ -123,9 +124,18 @@ class APFSPool : public TSKPool {
     return lw_static_pointer_cast<T>(it->second);
   }
 
-  const std::vector<nx_version> known_versions() const;
+  // False for the blocks after the end of the image
+  inline bool is_in_image(apfs_block_num block) const noexcept {
+    return block < static_cast<uint64_t>(_img->size - _offset) / APFS_BLOCK_SIZE;
+  }
 
-  const std::vector<range> unallocated_ranges() const final;
+  // The superblocks of the checkpoint area. The blocks that can't be read are
+  // left out and added to errors, unless it is null.
+  const std::vector<nx_version> known_versions(
+      metadata_errors *errors = nullptr) const;
+
+  const std::vector<range> unallocated_ranges(
+      metadata_errors *errors = nullptr) const final;
 
   std::unique_ptr<APFSSuperblock> nx(bool validate = false) const;
 

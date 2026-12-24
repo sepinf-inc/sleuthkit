@@ -393,11 +393,10 @@ TskAutoDb::addUnallocatedPoolBlocksToDb(size_t & numPool) {
 
         /* Create the unallocated space files */
         TSK_FS_ATTR_RUN * unalloc_runs = tsk_pool_unallocated_runs(pool_info);
-        if (unalloc_runs == NULL && tsk_error_get_errno() != 0) {
-            // This pool is damaged, but the other ones may not be
+        if (tsk_error_get_errno() != 0) {
+            // This pool is damaged. Add what can be read and go on with the other ones
             registerError();
             retval = TSK_ERR;
-            continue;
         }
         TSK_FS_ATTR_RUN * current_run = unalloc_runs;
         while (current_run != NULL) {
