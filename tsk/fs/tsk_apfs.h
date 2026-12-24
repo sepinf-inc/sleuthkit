@@ -228,6 +228,9 @@ typedef struct {
 } apfs_btentry_fixed;
 static_assert(sizeof(apfs_btentry_fixed) == 0x04, "improperly aligned struct");
 
+// Value offset of a key without a value (see APFS_BTREE_ALLOW_GHOSTS)
+#define APFS_BTOFF_INVALID 0xFFFF
+
 typedef struct {
   uint16_t key_offset;
   uint16_t key_length;
@@ -420,6 +423,16 @@ typedef struct {
   uint64_t reserved20;       // 0x20
 } apfs_spaceman_free_queue;
 static_assert(sizeof(apfs_spaceman_free_queue) == 0x28,
+              "improperly aligned struct");
+
+// Key of the B-tree of a free queue: a range of blocks and the transaction that
+// freed it. The value is the number of blocks (uint64_t). A range of one block
+// has no value: the value offset of its entry is APFS_BTOFF_INVALID.
+typedef struct {
+  uint64_t xid;    // 0x00
+  uint64_t paddr;  // 0x08
+} apfs_spaceman_free_queue_key;
+static_assert(sizeof(apfs_spaceman_free_queue_key) == 0x10,
               "improperly aligned struct");
 
 // Flags for apfs_spaceman.flags

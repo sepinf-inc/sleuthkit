@@ -1211,6 +1211,8 @@ TskAutoDbJava::filterPool(const TSK_POOL_INFO * pool_info)
 TSK_RETVAL_ENUM
 TskAutoDbJava::addUnallocatedPoolBlocksToDb(size_t & numPool) {
 
+    TSK_RETVAL_ENUM retval = TSK_OK;
+
     for (size_t i = 0; i < m_poolInfos.size(); i++) {
         const TSK_POOL_INFO * pool_info = m_poolInfos[i];
         if (m_poolOffsetToVsId.find(pool_info->img_offset) == m_poolOffsetToVsId.end()) {
@@ -1248,6 +1250,12 @@ TskAutoDbJava::addUnallocatedPoolBlocksToDb(size_t & numPool) {
 
         /* Create the unallocated space files */
         TSK_FS_ATTR_RUN * unalloc_runs = tsk_pool_unallocated_runs(pool_info);
+        if (unalloc_runs == NULL && tsk_error_get_errno() != 0) {
+            // This pool is damaged, but the other ones may not be
+            registerError();
+            retval = TSK_ERR;
+            continue;
+        }
         TSK_FS_ATTR_RUN * current_run = unalloc_runs;
         while (current_run != NULL) {
 
@@ -1263,7 +1271,7 @@ TskAutoDbJava::addUnallocatedPoolBlocksToDb(size_t & numPool) {
         tsk_fs_attr_run_free(unalloc_runs);
     }
 
-    return TSK_OK;
+    return retval;
 }
 
 TSK_FILTER_ENUM

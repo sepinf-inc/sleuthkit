@@ -16,6 +16,7 @@
 #include <stack>
 #include <stdexcept>
 #include <type_traits>
+#include <unordered_map>
 #include <vector>
 
 #include "../auto/guid.h"
@@ -655,6 +656,28 @@ class APFSFextBtreeNode
   }
 };
 
+// A node of a free queue of the space manager: the ranges of blocks freed by the
+// last transactions. The tree is ephemeral: its index nodes have the object ids
+// of their children, whose blocks are in the checkpoint map.
+class APFSFreeQueueBtreeNode
+    : public APFSBtreeNode<apfs_spaceman_free_queue_key, uint64_t> {
+ public:
+  APFSFreeQueueBtreeNode(const APFSPool &pool, apfs_block_num block_num);
+
+  inline apfs_block_num start_block(uint32_t i) const noexcept {
+    return key(i)->paddr;
+  }
+
+  // Number of blocks of a range, or object id of a child in an index node
+  inline uint64_t value(uint32_t i) const noexcept {
+    const auto offset = _table_data.toc.fixed[i].val_offset;
+
+    return offset == APFS_BTOFF_INVALID
+               ? 1
+               : *reinterpret_cast<const uint64_t *>(_table_data.voff - offset);
+  }
+};
+
 class APFSJObjBtreeNode : public APFSBtreeNode<> {
   const APFSObjectBtreeNode *_obj_root;
   // Object id of the root of the tree. In the hashed trees of sealed volumes,
@@ -840,6 +863,13 @@ class APFSSpaceman : public APFSObject {
     return sm()->devs[APFS_SD_MAIN].free_count;
   }
 
+  // Object id of the root node of the free queue of the main device
+  inline uint64_t free_queue_oid() const noexcept {
+    return sm()->fq[APFS_SFQ_MAIN].tree_oid;
+  }
+
+  // Ranges that are free in the bitmaps, without the ones in the free queue
+  // (see APFSSuperblock::unallocated_ranges)
   const std::vector<range> unallocated_ranges() const;
 };
 
@@ -979,13 +1009,25 @@ class APFSSuperblock : public APFSObject {
 
   const std::vector<apfs_block_num> volume_blocks() const;
   const std::vector<apfs_block_num> sm_bitmap_blocks() const;
-  inline const std::vector<APFSSpaceman::range> unallocated_ranges() const {
-    return spaceman().unallocated_ranges();
-  }
+
+  // Ranges freed by the last transactions, which stay in the free queue of the
+  // space manager until they are marked as free in the bitmaps
+  const std::vector<APFSSpaceman::range> free_queue_ranges() const;
+
+  // Ranges that nothing uses in this checkpoint: the ones that are free in the
+  // bitmaps and the ones in the free queue
+  const std::vector<APFSSpaceman::range> unallocated_ranges() const;
 
   const std::vector<uint64_t> volume_oids() const;
 
+  // First mapping block of the checkpoint, or 0 if there is none
   apfs_block_num checkpoint_desc_block() const;
+
+  // All of them: there is more than one if the objects do not fit in one block
+  const std::vector<apfs_block_num> checkpoint_desc_blocks() const;
+
+  // Blocks of the ephemeral objects of the checkpoint, by object id
+  const std::unordered_map<uint64_t, apfs_block_num> ephemeral_objects() const;
 
   Keybag keybag() const;
 
@@ -1002,7 +1044,17 @@ class APFSCheckpointMap : public APFSObject {
   using APFSObject::APFSObject;
   APFSCheckpointMap(const APFSPool &pool, const apfs_block_num block_num);
 
-  apfs_block_num get_object_block(uint64_t oid, APFS_OBJ_TYPE_ENUM type) const;
+  // Calls fn(object id, block) for each object
+  template <typename Fn>
+  void for_each_object(const Fn &fn) const {
+    // The entries that fit in the block, whatever the count says
+    constexpr auto max_count = (APFS_BLOCK_SIZE - sizeof(apfs_checkpoint_map)) /
+                               sizeof(map()->entries[0]);
+
+    for (auto i = 0U; i < map()->count && i < max_count; i++) {
+      fn(map()->entries[i].oid, map()->entries[i].paddr);
+    }
+  }
 };
 
 // Object representation of an APFS Physical Extent Reference

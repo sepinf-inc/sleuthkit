@@ -12,6 +12,8 @@
 #include "pool_compat.hpp"
 #include "tsk_pool.hpp"
 
+#include <exception>
+
 // Forward Declarations
 extern "C" TSK_FS_ATTR_RUN *tsk_fs_attr_run_alloc();
 
@@ -21,7 +23,11 @@ ssize_t tsk_pool_read(TSK_POOL_INFO *a_pool, TSK_OFF_T a_off, char *a_buf,
   return pool->read(a_off, a_buf, a_len);
 }
 
-TSK_FS_ATTR_RUN *tsk_pool_unallocated_runs(const TSK_POOL_INFO *a_pool) {
+// Returns NULL if there are no unallocated blocks, and also if they can't be
+// read because the pool is damaged. In this case the error is set.
+TSK_FS_ATTR_RUN *tsk_pool_unallocated_runs(const TSK_POOL_INFO *a_pool) try {
+  tsk_error_reset();
+
   const auto pool = static_cast<TSKPool *>(a_pool->impl);
   const auto ranges = pool->unallocated_ranges();
 
@@ -56,4 +62,9 @@ TSK_FS_ATTR_RUN *tsk_pool_unallocated_runs(const TSK_POOL_INFO *a_pool) {
   }
 
   return data_run_head;
+} catch (const std::exception &e) {
+  tsk_error_reset();
+  tsk_error_set_errno(TSK_ERR_POOL_GENPOOL);
+  tsk_error_set_errstr("tsk_pool_unallocated_runs: %s", e.what());
+  return nullptr;
 }
