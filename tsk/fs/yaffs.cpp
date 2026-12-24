@@ -1037,6 +1037,8 @@ yaffs_initialize_spare_format(YAFFSFS_INFO * yfs, TSK_OFF_T maxBlocksToTest){
         ssize_t cnt = tsk_img_read(fs->img_info, offset, (char *) spareBuffer,
             yfs->spare_size);
         if ((cnt < 0) || ((unsigned int)cnt < yfs->spare_size)) {
+            if (cnt < 0 && tsk_fs_skip_read_error())
+                continue;
             break;
         }
 
@@ -1072,6 +1074,7 @@ yaffs_initialize_spare_format(YAFFSFS_INFO * yfs, TSK_OFF_T maxBlocksToTest){
                 yfs->spare_size);
             if ((cnt < 0) || ((unsigned int)cnt < yfs->spare_size)) {
                 // We really shouldn't run out of data here since we already read in the furthest entry
+                tsk_error_reset();
                 break; // Break out of chunksToTest loop
             }
 
@@ -1079,6 +1082,12 @@ yaffs_initialize_spare_format(YAFFSFS_INFO * yfs, TSK_OFF_T maxBlocksToTest){
             for(i = 0;i < yfs->spare_size;i++){
                 allSpares[nBlocksTested * yfs->spare_size * chunksToTest + chunkIndex * yfs->spare_size + i] = spareBuffer[i];
             }
+        }
+
+        // One of the spare areas can't be read, use another block
+        if (chunkIndex < chunksToTest - 1) {
+            nGoodSpares -= chunkIndex + 1;
+            continue;
         }
 
         // Record that we've found a potentially valid block
@@ -1396,6 +1405,10 @@ static uint8_t
     cnt = tsk_img_read(fs->img_info, offset, (char*) spr, yfs->spare_size);
     if ((cnt < 0) || ((unsigned int)cnt < yfs->spare_size)) {
         // couldn't read sufficient bytes...
+        if (cnt >= 0) {
+            tsk_error_reset();
+            tsk_error_set_errno(TSK_ERR_FS_READ);
+        }
         if (spare) {
             free(spr);
             *spare = NULL;
@@ -1504,6 +1517,8 @@ static uint8_t
     for(TSK_OFF_T offset = 0;offset < yfs->fs_info.img_info->size;offset += yfs->page_size + yfs->spare_size){
         status = yaffsfs_read_spare( yfs, &spare, offset + yfs->page_size);
         if (status != TSK_OK) {
+            if (tsk_fs_skip_read_error())
+                continue;
             break;
         }
 

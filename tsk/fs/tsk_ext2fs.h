@@ -660,6 +660,8 @@ extern "C" {
         ext2fs_gd *grp_buf;     /* cached group descriptor for ext2,ext3,32-bit ext4 r/w shared - lock */
 
         EXT2_GRPNUM_T grp_num;  /* cached group number r/w shared - lock */
+        EXT2_GRPNUM_T bad_grp_num;      /* last group whose descriptor can't be read r/w shared - lock */
+        time_t bad_grp_time;    /* when that was r/w shared - lock */
 
         uint8_t *bmap_buf;      /* cached block allocation bitmap r/w shared - lock */
         EXT2_GRPNUM_T bmap_grp_num;     /* cached block bitmap nr r/w shared - lock */

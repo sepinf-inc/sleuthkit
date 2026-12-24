@@ -72,6 +72,8 @@ typedef void(*TSK_ERROR_LISTENER_CB) (unsigned int err_code, const char* errmsg)
         char errstr[TSK_ERROR_STRING_MAX_LENGTH + 1];
         char errstr2[TSK_ERROR_STRING_MAX_LENGTH + 1];
         char errstr_print[TSK_ERROR_STRING_MAX_LENGTH + 1];
+        uint32_t skipped;       // number of failed reads that were skipped, see tsk_fs_skip_read_error(), not changed by tsk_error_reset()
+        char skipped_errstr[TSK_ERROR_STRING_MAX_LENGTH + 1];   // the first of them
     } TSK_ERROR_INFO;
 
     /* The core function here is to retrieve the per-thread error structure. Other functions to follow

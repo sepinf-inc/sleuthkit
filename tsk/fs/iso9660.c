@@ -855,6 +855,8 @@ iso9660_load_inodes_pt_joliet(TSK_FS_INFO * fs, iso9660_svd * svd,
                 tsk_error_reset();
                 tsk_error_set_errno(TSK_ERR_FS_READ);
             }
+            if (tsk_fs_skip_read_error())
+                break;          // use what was found so far
             tsk_error_set_errstr2("iso9660_load_inodes_pt");
             return -1;
         }
@@ -873,6 +875,8 @@ iso9660_load_inodes_pt_joliet(TSK_FS_INFO * fs, iso9660_svd * svd,
                 tsk_error_reset();
                 tsk_error_set_errno(TSK_ERR_FS_READ);
             }
+            if (tsk_fs_skip_read_error())
+                break;          // use what was found so far
             tsk_error_set_errstr2("iso_find_inodes");
             return -1;
         }
@@ -994,6 +998,8 @@ iso9660_load_inodes_pt(ISO_INFO * iso)
                     tsk_error_reset();
                     tsk_error_set_errno(TSK_ERR_FS_READ);
                 }
+                if (tsk_fs_skip_read_error())
+                    break;      // use what was found so far
                 tsk_error_set_errstr2("iso_find_inodes");
                 return -1;
             }
@@ -1011,6 +1017,8 @@ iso9660_load_inodes_pt(ISO_INFO * iso)
                     tsk_error_reset();
                     tsk_error_set_errno(TSK_ERR_FS_READ);
                 }
+                if (tsk_fs_skip_read_error())
+                    break;      // use what was found so far
                 tsk_error_set_errstr2("iso_find_inodes");
                 return -1;
             }
@@ -1038,6 +1046,12 @@ iso9660_load_inodes_pt(ISO_INFO * iso)
                 return -1;
             }
         }
+    }
+    if (count == 0) {
+        tsk_error_reset();
+        tsk_error_set_errno(TSK_ERR_FS_READ);
+        tsk_error_set_errstr("iso9660_load_inodes_pt: No directory could be read");
+        return -1;
     }
     return count;
 }

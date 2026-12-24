@@ -144,6 +144,18 @@ static uint8_t
     else if (ext2fs->grp_num == grp_num) {
         return 0;
     }
+    // don't try to read it again for each inode and block of the group
+    else if (ext2fs->bad_grp_num == grp_num
+        && time(NULL) - ext2fs->bad_grp_time < TSK_FS_RETRY_SECONDS) {
+        tsk_error_reset();
+        tsk_error_set_errno(TSK_ERR_FS_READ);
+        tsk_error_set_errstr("ext2fs_group_load: Group descriptor %"
+            PRI_EXT2GRP " can't be read", grp_num);
+        return 1;
+    }
+
+    // the buffer changes, also if the read fails
+    ext2fs->grp_num = 0xffffffff;
 
     // 64-bit version.  
     if (((fs->ftype == TSK_FS_TYPE_EXT4)) && (EXT2FS_HAS_INCOMPAT_FEATURE(fs, ext2fs->fs,
@@ -173,6 +185,8 @@ static uint8_t
                 }
                 tsk_error_set_errstr2("ext2fs_group_load: Group descriptor %"
                     PRI_EXT2GRP " at %" PRIdOFF, grp_num, offs);
+                ext2fs->bad_grp_num = grp_num;
+                ext2fs->bad_grp_time = time(NULL);
                 return 1;
             }
 
@@ -215,6 +229,8 @@ static uint8_t
             }
             tsk_error_set_errstr2("ext2fs_group_load: Group descriptor %"
                 PRI_EXT2GRP " at %" PRIdOFF, grp_num, offs);
+            ext2fs->bad_grp_num = grp_num;
+            ext2fs->bad_grp_time = time(NULL);
             return 1;
         }
 
@@ -355,6 +371,9 @@ ext2fs_bmap_load(EXT2FS_INFO * ext2fs, EXT2_GRPNUM_T grp_num)
         return 1;
     }
 
+    // the buffer changes, also if the read fails
+    ext2fs->bmap_grp_num = 0xffffffff;
+
     cnt = tsk_fs_read(fs, addr * fs->block_size, 
         (char *) ext2fs->bmap_buf, ext2fs->fs_info.block_size);
 
@@ -426,6 +445,9 @@ static uint8_t
             ("ext2fs_imap_load: Block too large for image: %" PRIu64, addr);
         return 1;
     }
+
+    // the buffer changes, also if the read fails
+    ext2fs->imap_grp_num = 0xffffffff;
 
     // Ensure the bitmap buffer is initialized.
     memset(ext2fs->imap_buf, 0, fs->block_size);
@@ -1217,6 +1239,12 @@ ext2fs_inode_walk(TSK_FS_INFO * fs, TSK_INUM_T start_inum,
 
         if (ext2fs_imap_load(ext2fs, grp_num)) {
             tsk_release_lock(&ext2fs->lock);
+            if (tsk_fs_skip_read_error()) {
+                // go on with the next group
+                inum = ((TSK_INUM_T) grp_num + 1) * tsk_getu32(fs->endian,
+                    ext2fs->fs->s_inodes_per_group);
+                continue;
+            }
             free(dino_buf);
             tsk_fs_file_close(fs_file);
             return 1;
@@ -1252,6 +1280,8 @@ ext2fs_inode_walk(TSK_FS_INFO * fs, TSK_INUM_T start_inum,
             continue;
 
         if (ext2fs_dinode_load(ext2fs, inum, dino_buf, &ea_buf, &ea_buf_len)) {
+            if (tsk_fs_skip_read_error())
+                continue;
             free(dino_buf);
             tsk_fs_file_close(fs_file);
 
@@ -1283,6 +1313,8 @@ ext2fs_inode_walk(TSK_FS_INFO * fs, TSK_INUM_T start_inum,
          * to the application.
          */
         if (ext2fs_dinode_copy(ext2fs, fs_file, inum, dino_buf, ea_buf, ea_buf_len)) {
+            if (tsk_fs_skip_read_error())
+                continue;
             free(dino_buf);
             tsk_fs_file_close(fs_file);
 
@@ -3777,6 +3809,7 @@ ext2fs_open(TSK_IMG_INFO * img_info, TSK_OFF_T offset,
     /* group descriptor */
     ext2fs->grp_buf = NULL;
     ext2fs->grp_num = 0xffffffff;
+    ext2fs->bad_grp_num = 0xffffffff;
 
 
     /*

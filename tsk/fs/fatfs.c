@@ -200,7 +200,17 @@ getFATCacheIdx(FATFS_INFO * fatfs, TSK_DADDR_T sect)
 //    fprintf(stdout, "FAT Removing: %d\n", (int)fatfs->fatc_addr[cidx]);
     //   fflush(stdout);
 
-    // read the data
+    // don't try to read it again for each cluster
+    if (fatfs->fatc_bad_addr == sect
+        && time(NULL) - fatfs->fatc_bad_time < TSK_FS_RETRY_SECONDS) {
+        tsk_error_reset();
+        tsk_error_set_errno(TSK_ERR_FS_READ);
+        tsk_error_set_errstr("getFATCacheIdx: FAT: %" PRIuDADDR " can't be read", sect);
+        return -1;
+    }
+
+    // read the data, the entry is only valid again if this works
+    fatfs->fatc_ttl[cidx] = 0;
     cnt =
         tsk_fs_read(fs, sect * fs->block_size, fatfs->fatc_buf[cidx],
         FATFS_FAT_CACHE_B);
@@ -210,6 +220,8 @@ getFATCacheIdx(FATFS_INFO * fatfs, TSK_DADDR_T sect)
             tsk_error_set_errno(TSK_ERR_FS_READ);
         }
         tsk_error_set_errstr2("getFATCacheIdx: FAT: %" PRIuDADDR, sect);
+        fatfs->fatc_bad_addr = sect;
+        fatfs->fatc_bad_time = time(NULL);
         return -1;
     }
 
@@ -306,7 +318,9 @@ fatfs_getFAT(FATFS_INFO * fatfs, TSK_DADDR_T clust, TSK_DADDR_T * value)
         if (offs == (FATFS_FAT_CACHE_B - 1)) {
             ssize_t cnt;
 
-            // read the data -- TTLs will already have been updated
+            // read the data -- TTLs will already have been updated. The
+            // entry is only valid again if this works.
+            fatfs->fatc_ttl[cidx] = 0;
             cnt =
                 tsk_fs_read(fs, sect * fs->block_size,
                 fatfs->fatc_buf[cidx], FATFS_FAT_CACHE_B);
@@ -322,6 +336,7 @@ fatfs_getFAT(FATFS_INFO * fatfs, TSK_DADDR_T clust, TSK_DADDR_T * value)
                 return 1;
             }
             fatfs->fatc_addr[cidx] = sect;
+            fatfs->fatc_ttl[cidx] = 1;
 
             offs = (clust + (clust >> 1)) % fatfs->ssize;
         }

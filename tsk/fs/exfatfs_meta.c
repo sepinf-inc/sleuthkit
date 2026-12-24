@@ -68,12 +68,25 @@ exfatfs_is_cluster_alloc(FATFS_INFO *a_fatfs, TSK_DADDR_T a_cluster_addr)
      * the bit for the specified cluster. */
     bitmap_byte_offset = (a_fatfs->EXFATFS_INFO.first_sector_of_alloc_bitmap * a_fatfs->ssize) + (a_cluster_addr / 8);
 
+    /* If the bitmap can't be read, the status is unknown. Handle the cluster
+     * as not allocated then, instead of losing the files and directories that
+     * need the status. Don't try to read the sector again for each cluster. */
+    if (a_fatfs->EXFATFS_INFO.bad_sector_of_alloc_bitmap == bitmap_byte_offset / a_fatfs->ssize
+        && time(NULL) - a_fatfs->EXFATFS_INFO.bad_sector_time < TSK_FS_RETRY_SECONDS) {
+        return 0;
+    }
+
     /* Read the byte. */
     bytes_read = tsk_fs_read(fs, bitmap_byte_offset, (char*)&bitmap_byte, 1);
     if (bytes_read != 1) {
         if (bytes_read >= 0) {
             tsk_error_reset();
             tsk_error_set_errno(TSK_ERR_FS_READ);
+        }
+        if (tsk_fs_skip_read_error()) {
+            a_fatfs->EXFATFS_INFO.bad_sector_time = time(NULL);
+            a_fatfs->EXFATFS_INFO.bad_sector_of_alloc_bitmap = bitmap_byte_offset / a_fatfs->ssize;
+            return 0;
         }
         tsk_error_set_errstr2("%s: failed to read bitmap byte at offset %" PRIuINUM "", func_name, bitmap_byte_offset); 
         return -1;

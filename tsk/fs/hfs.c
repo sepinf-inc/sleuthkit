@@ -362,7 +362,12 @@ hfs_ext_find_extent_record_attr(HFS_INFO * hfs, uint32_t cnid,
             }
             tsk_error_set_errstr2
                 ("hfs_ext_find_extent_record_attr: Error reading header");
-            return 1;
+            if (!tsk_fs_skip_read_error())
+                return 1;
+            // Go on as if the B-tree was empty, only files with more than
+            // eight extents need it.
+            memset(&(hfs->extents_header), 0,
+                sizeof(hfs_btree_header_record));
         }
     }
 
@@ -3804,12 +3809,23 @@ open_attr_file(TSK_FS_INFO * fs, ATTR_FILE_T * attr_file)
         (char *) hrec,
         sizeof(hfs_btree_header_record), (TSK_FS_FILE_READ_FLAG_ENUM) 0);
     if (cnt != (ssize_t)sizeof(hfs_btree_header_record)) {
-        tsk_error_set_errno(TSK_ERR_FS_READ);
-        tsk_error_set_errstr
-            ("open_attr_file: could not open the Attributes file");
-        tsk_fs_file_close(attr_file->file);
-        free(hrec);
-        return 1;
+        if (cnt >= 0) {
+            tsk_error_reset();
+            tsk_error_set_errno(TSK_ERR_FS_READ);
+        }
+        if (tsk_fs_skip_read_error()) {
+            // Go on as if there were no attributes, otherwise no file of the
+            // volume could be read.
+            memset(hrec, 0, sizeof(hfs_btree_header_record));
+        }
+        else {
+            tsk_error_set_errno(TSK_ERR_FS_READ);
+            tsk_error_set_errstr
+                ("open_attr_file: could not open the Attributes file");
+            tsk_fs_file_close(attr_file->file);
+            free(hrec);
+            return 1;
+        }
     }
 
     // Fill in the fields of the attr_file struct (which was passed in by the caller)

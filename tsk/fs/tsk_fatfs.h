@@ -204,6 +204,8 @@ extern "C" {
         char fatc_buf[FATFS_FAT_CACHE_N][FATFS_FAT_CACHE_B];        //r/w shared - lock
         TSK_DADDR_T fatc_addr[FATFS_FAT_CACHE_N];     // r/w shared - lock
         uint8_t fatc_ttl[FATFS_FAT_CACHE_N];  //r/w shared - lock
+        TSK_DADDR_T fatc_bad_addr;      // last address that can't be read, r/w shared - lock
+        time_t fatc_bad_time;   // when that was, r/w shared - lock
 
         /* First sector of FAT */
         TSK_DADDR_T firstfatsect;
@@ -273,6 +275,8 @@ extern "C" {
 
         struct {
             uint64_t first_sector_of_alloc_bitmap;
+            uint64_t bad_sector_of_alloc_bitmap;        // last one that can't be read, needs no lock because it only saves reads
+            time_t bad_sector_time;     // when that was
             uint64_t length_of_alloc_bitmap_in_bytes;
         } EXFATFS_INFO;
 	};

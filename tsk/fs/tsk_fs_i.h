@@ -86,6 +86,12 @@ extern "C" {
         TSK_FS_BLOCK_FLAG_ENUM, void *);
 
     /* BLOCK */
+    extern uint8_t tsk_fs_skip_read_error();
+
+    /* Metadata that can't be read is often needed again and again. The device
+     * is only asked again after this time, in case the error has passed. */
+#define TSK_FS_RETRY_SECONDS 60
+
     extern TSK_FS_BLOCK *tsk_fs_block_alloc(TSK_FS_INFO * fs);
     extern int tsk_fs_block_set(TSK_FS_INFO * fs, TSK_FS_BLOCK * fs_block,
         TSK_DADDR_T a_addr, TSK_FS_BLOCK_FLAG_ENUM a_flags, char *a_buf);
